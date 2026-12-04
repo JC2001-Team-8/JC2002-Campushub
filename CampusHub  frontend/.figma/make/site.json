@@ -1,0 +1,10 @@
+{
+  "description": "Connects campus students to buy, sell, or exchange second-hand items like textbooks and electronics through a simple, location-filtered marketplace.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

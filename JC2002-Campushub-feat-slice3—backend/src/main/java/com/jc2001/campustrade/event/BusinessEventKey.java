@@ -1,0 +1,26 @@
+package com.jc2001.campustrade.event;
+
+/**
+ * 切片 3 业务事件键（E-10：切片 3 只发布事件，切片 4 消费并写通知）。
+ *
+ * <p>取值与 {@code docs/iteration3/BUSINESS-EVENTS.md} 的事件清单保持一致；
+ * {@code SWAP_PROPOSAL_VOIDED} 对应 R-24 整笔作废。
+ */
+public enum BusinessEventKey {
+    ORDER_SUBMITTED,
+    ORDER_PAID,
+    ORDER_CANCELLED,
+    ORDER_TIMEOUT_RELEASED,
+    ORDER_PICKUP_POINT_SELECTED,
+    ORDER_DELIVERED,
+    ORDER_COMPLETED,
+    SWAP_PROPOSAL_RECEIVED,
+    SWAP_PROPOSAL_ACCEPTED,
+    SWAP_PROPOSAL_REJECTED,
+    SWAP_PROPOSAL_COUNTERED,
+    SWAP_PROPOSAL_CANCELLED,
+    SWAP_PROPOSAL_EXPIRED,
+    SWAP_PROPOSAL_VOIDED,
+    SWAP_COMPLETED,
+    SWAP_REVIEW_SUBMITTED
+}
