@@ -72,6 +72,113 @@ type User = {
 type AppView = "marketplace" | "login" | "register" | "profile" | "listing-form" | "my-listings" | "cart" | "checkout" | "orders" | "order-details" | "exchange-proposal" | "exchanges" | "exchange-details" | "counteroffer" | "packages" | "seller-profile" | "reviews" | "review-form" | "admin" | "my-appeals";
 type PendingAction = { type: "cart" | "exchange"; productId: number } | { type: "sell" | "checkout" | "view-cart" | "exchanges" | "packages" };
 
+type ReviewTarget = { transactionType: "order" | "exchange"; transactionId: string; counterpartyId: string; counterpartyName: string };
+
+type NavigationSnapshot = {
+  view: AppView;
+  productId: number | null;
+  orderId: string | null;
+  exchangeId: string | null;
+  adminPage: AdminPage;
+  sellerName: string | null;
+  reviewTarget: ReviewTarget | null;
+};
+
+const VIEW_HASH_SEGMENTS: Partial<Record<AppView, string>> = {
+  login: "login",
+  register: "register",
+  profile: "profile",
+  "listing-form": "sell",
+  "my-listings": "my-listings",
+  cart: "cart",
+  checkout: "checkout",
+  orders: "orders",
+  exchanges: "exchanges",
+  packages: "packages",
+  reviews: "reviews",
+  "my-appeals": "appeals",
+};
+
+const ADMIN_PAGES: AdminPage[] = ["dashboard", "users", "reports", "products", "penalties", "appeals", "audit"];
+
+const buildNavigationHash = (snapshot: NavigationSnapshot): string => {
+  switch (snapshot.view) {
+    case "marketplace":
+      return snapshot.productId ? `#/product/${snapshot.productId}` : "#/";
+    case "order-details":
+      return snapshot.orderId ? `#/orders/${encodeURIComponent(snapshot.orderId)}` : "#/orders";
+    case "exchange-details":
+      return snapshot.exchangeId ? `#/exchanges/${encodeURIComponent(snapshot.exchangeId)}` : "#/exchanges";
+    case "counteroffer":
+      return snapshot.exchangeId ? `#/exchanges/${encodeURIComponent(snapshot.exchangeId)}/counter` : "#/exchanges";
+    case "exchange-proposal":
+      return snapshot.productId ? `#/product/${snapshot.productId}/propose` : "#/";
+    case "seller-profile":
+      return snapshot.sellerName ? `#/seller/${encodeURIComponent(snapshot.sellerName)}` : "#/";
+    case "review-form":
+      return snapshot.reviewTarget
+        ? `#/review/${snapshot.reviewTarget.transactionType}/${encodeURIComponent(snapshot.reviewTarget.transactionId)}/${encodeURIComponent(snapshot.reviewTarget.counterpartyId)}/${encodeURIComponent(snapshot.reviewTarget.counterpartyName)}`
+        : "#/reviews";
+    case "admin":
+      return `#/admin/${snapshot.adminPage}`;
+    default:
+      return `#/${VIEW_HASH_SEGMENTS[snapshot.view] ?? ""}`;
+  }
+};
+
+const parseNavigationHash = (hash: string): Partial<NavigationSnapshot> => {
+  const segments = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((segment) => decodeURIComponent(segment));
+  if (!segments.length) return { view: "marketplace", productId: null };
+  const [head, second, third, fourth, fifth] = segments;
+
+  if (head === "product") {
+    const productId = Number(second);
+    if (Number.isFinite(productId)) {
+      return third === "propose" ? { view: "exchange-proposal", productId } : { view: "marketplace", productId };
+    }
+  }
+  if (head === "orders") {
+    return second ? { view: "order-details", orderId: second } : { view: "orders" };
+  }
+  if (head === "exchanges") {
+    if (second && third === "counter") return { view: "counteroffer", exchangeId: second };
+    return second ? { view: "exchange-details", exchangeId: second } : { view: "exchanges" };
+  }
+  if (head === "admin") {
+    return { view: "admin", adminPage: ADMIN_PAGES.includes(second as AdminPage) ? (second as AdminPage) : "dashboard" };
+  }
+  if (head === "seller" && second) {
+    return { view: "seller-profile", sellerName: second };
+  }
+  if (head === "review" && second && third) {
+    return {
+      view: "review-form",
+      reviewTarget: {
+        transactionType: second === "exchange" ? "exchange" : "order",
+        transactionId: third,
+        counterpartyId: fourth ?? "",
+        counterpartyName: fifth ?? "",
+      },
+    };
+  }
+
+  const viewBySegment: Record<string, AppView> = {
+    login: "login",
+    register: "register",
+    profile: "profile",
+    sell: "listing-form",
+    "my-listings": "my-listings",
+    cart: "cart",
+    checkout: "checkout",
+    orders: "orders",
+    exchanges: "exchanges",
+    packages: "packages",
+    reviews: "reviews",
+    appeals: "my-appeals",
+  };
+  return { view: viewBySegment[head] ?? "marketplace" };
+};
+
 type CartItem = { productId: number; quantity: number; cartItemId?: number };
 type OrderStatus = "Awaiting Payment" | "Awaiting Pickup" | "Completed" | "Cancelled" | "Expired";
 type OrderItem = {
@@ -3612,7 +3719,7 @@ export default function App() {
     const stored = readStored<Review[]>("campushub-reviews", []);
     return [...createDemoReviews().filter((demo) => !stored.some((item) => item.id === demo.id)), ...stored];
   });
-  const [reviewTarget, setReviewTarget] = useState<{ transactionType: "order" | "exchange"; transactionId: string; counterpartyId: string; counterpartyName: string } | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
   const [adminPage, setAdminPage] = useState<AdminPage>("dashboard");
   const [bans, setBans] = useState<BanRecord[]>(() => {
     const stored = readStored<BanRecord[]>("campushub-bans", []);
@@ -3639,6 +3746,66 @@ export default function App() {
   const [refArea, setRefArea] = useState("Central Campus");
   const [maxDistance, setMaxDistance] = useState("Any distance");
   const [viewedSellerName, setViewedSellerName] = useState<string | null>(null);
+
+  // 浏览器历史：将内存中的页面状态同步到 URL hash，支持浏览器前进/后退。
+  const firstHistorySync = useRef(true);
+  const navigationHash = useMemo(() => buildNavigationHash({
+    view,
+    productId: selectedProductId,
+    orderId: selectedOrderId,
+    exchangeId: selectedExchangeId,
+    adminPage,
+    sellerName: viewedSellerName,
+    reviewTarget,
+  }), [view, selectedProductId, selectedOrderId, selectedExchangeId, adminPage, viewedSellerName, reviewTarget]);
+
+  useEffect(() => {
+    const applyLocation = () => {
+      const parsed = parseNavigationHash(window.location.hash);
+      setView(parsed.view ?? "marketplace");
+      setSelectedProductId(parsed.productId ?? null);
+      setSelectedOrderId(parsed.orderId ?? null);
+      setSelectedExchangeId(parsed.exchangeId ?? null);
+      if (parsed.adminPage) setAdminPage(parsed.adminPage);
+      setViewedSellerName(parsed.sellerName ?? null);
+      setReviewTarget(parsed.reviewTarget ?? null);
+    };
+
+    const parsed = parseNavigationHash(window.location.hash);
+    const initialHash = buildNavigationHash({
+      view: parsed.view ?? "marketplace",
+      productId: parsed.productId ?? null,
+      orderId: parsed.orderId ?? null,
+      exchangeId: parsed.exchangeId ?? null,
+      adminPage: parsed.adminPage ?? "dashboard",
+      sellerName: parsed.sellerName ?? null,
+      reviewTarget: parsed.reviewTarget ?? null,
+    });
+    window.history.replaceState({ view: parsed.view ?? "marketplace" }, "", initialHash);
+    // 新标签页直接打开应用时，额外压入一条同地址记录，
+    // 避免第一次点浏览器后退就离开/关闭页面。
+    if (window.history.length <= 1) {
+      window.history.pushState({ campusHubGuard: true }, "", initialHash);
+    }
+    applyLocation();
+    window.addEventListener("popstate", applyLocation);
+    window.addEventListener("hashchange", applyLocation);
+    return () => {
+      window.removeEventListener("popstate", applyLocation);
+      window.removeEventListener("hashchange", applyLocation);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (firstHistorySync.current) {
+      firstHistorySync.current = false;
+      return;
+    }
+    if (window.location.hash !== navigationHash) {
+      window.history.pushState({ view }, "", navigationHash);
+    }
+  }, [navigationHash]);
+
   const isAdmin = user?.username === adminUser.username;
   const zoneLabel = useMemo<ZoneLabelResolver>(() => makeZoneLabel(apiZones), [apiZones]);
   const allProducts = (apiReady ? apiListings : [...products, ...userListings]).map((product) => {
