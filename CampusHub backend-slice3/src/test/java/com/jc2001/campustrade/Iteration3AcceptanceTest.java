@@ -295,6 +295,13 @@ class Iteration3AcceptanceTest {
         assertEquals("SOLD", itemStatus(a1));
         assertEquals("SOLD", itemStatus(b1));
 
+        // 完成后交换包物品仍应可展示（不得因 item_status=COMPLETED 被过滤为空）
+        JsonNode completedDetail = call(HttpMethod.GET, "/api/v1/swap-proposals/" + proposalId, null, a, null);
+        assertEquals(2, completedDetail.path("data").path("offerBundle").path("items").size());
+        JsonNode bundleDetail = call(HttpMethod.GET, "/api/v1/swap-bundles/" + bundleA, null, a, null);
+        assertEquals(2, bundleDetail.path("data").path("items").size());
+        assertEquals("COMPLETED", bundleDetail.path("data").path("status").asText());
+
         // 互评：一次成功、同键重放返回同一评价、换键重复 409
         String reviewKey = "review-" + UUID.randomUUID();
         JsonNode review = call(HttpMethod.POST, "/api/v1/swap-proposals/" + proposalId + "/reviews",
@@ -331,29 +338,38 @@ class Iteration3AcceptanceTest {
     }
 
     @Test
-    @DisplayName("3B 反提案：仅允许一轮，原提议置 COUNTERED 并释放占用")
+    @DisplayName("3B 反提案：使用 targetItemIds、仅一轮，原提议置 COUNTERED 并释放未请求物品")
     void swapCounterOnlyOnce() throws Exception {
         String a = newUser("cna");
         String b = newUser("cnb");
         long a1 = newItem(a, "CA1", "ACCEPTING", 1);
+        long a2 = newItem(a, "CA2", "ACCEPTING", 1);
         long b1 = newItem(b, "CB1", "ACCEPTING", 1);
-        long b2 = newItem(b, "CB2", "ACCEPTING", 1);
-        long bundleA = createBundle(a, List.of(a1));
-        long bundleB = createBundle(b, List.of(b2));
+        long bundleA = createBundle(a, List.of(a1, a2));
+        // 默认反提案场景：目标方拿原目标商品 b1 作为自己的出价
+        long bundleB = createBundle(b, List.of(b1));
 
         long proposalId = createProposal(a, bundleA, List.of(b1));
         JsonNode countered = call(HttpMethod.POST, "/api/v1/swap-proposals/" + proposalId + "/counter",
-                Map.of("targetBundleId", bundleB, "message", "换我这个"), b, "counter-" + UUID.randomUUID());
-        assertEquals(201, statusOf(countered));
+                Map.of("targetBundleId", bundleB, "targetItemIds", List.of(a1), "message", "换我这个"),
+                b, "counter-" + UUID.randomUUID());
+        assertEquals(201, statusOf(countered), "反提案失败: " + countered);
         assertEquals(1, countered.path("data").path("counterDepth").asInt());
         long newProposalId = countered.path("data").path("id").asLong();
+
+        // 反提案必须只请求 targetItemIds 中的 a1，不得把 a2/b1 误加入
+        assertEquals(1, countered.path("data").path("wantItems").size());
+        assertEquals(a1, countered.path("data").path("wantItems").get(0).path("itemId").asLong());
+        assertEquals("SWAPPING", itemStatus(a1));
+        assertEquals("SWAPPING", itemStatus(b1));
+        assertEquals("IN_SALE", itemStatus(a2), "未被请求的 a2 不应继续被占用");
 
         JsonNode original = call(HttpMethod.GET, "/api/v1/swap-proposals/" + proposalId, null, a, null);
         assertEquals("COUNTERED", original.path("data").path("status").asText());
 
         // 反提案的反提案：409
         JsonNode second = call(HttpMethod.POST, "/api/v1/swap-proposals/" + newProposalId + "/counter",
-                Map.of("targetBundleId", bundleA), a, "counter2-" + UUID.randomUUID());
+                Map.of("targetBundleId", bundleA, "targetItemIds", List.of(b1)), a, "counter2-" + UUID.randomUUID());
         assertEquals(409, statusOf(second));
         assertEquals("SWAP_COUNTER_NOT_ALLOWED", codeOf(second));
     }
@@ -378,6 +394,31 @@ class Iteration3AcceptanceTest {
         JsonNode detail = call(HttpMethod.GET, "/api/v1/swap-proposals/" + proposalId, null, a, null);
         assertEquals("EXPIRED", detail.path("data").path("status").asText());
         assertEquals("EXPIRED_72H", detail.path("data").path("terminationReason").asText());
+        assertEquals("IN_SALE", itemStatus(a1));
+        assertEquals("IN_SALE", itemStatus(b1));
+    }
+
+    @Test
+    @DisplayName("3B 过期提议：定时任务执行前也不能被接受")
+    void expiredProposalCannotBeAccepted() throws Exception {
+        String a = newUser("expa2");
+        String b = newUser("expb2");
+        long a1 = newItem(a, "EXA1", "ACCEPTING", 1);
+        long b1 = newItem(b, "EXB1", "ACCEPTING", 1);
+        long bundle = createBundle(a, List.of(a1));
+        long proposalId = createProposal(a, bundle, List.of(b1));
+        jdbc.update("UPDATE swap_proposals SET expires_at = now() - interval '1 minute' WHERE id=?", proposalId);
+
+        JsonNode accepted = call(HttpMethod.POST, "/api/v1/swap-proposals/" + proposalId + "/accept", null,
+                b, "expired-accept-" + UUID.randomUUID());
+        assertEquals(409, statusOf(accepted));
+        assertEquals("SWAP_PROPOSAL_ALREADY_FINALIZED", codeOf(accepted));
+        assertEquals("SWAPPING", itemStatus(a1), "过期提议未处理前仍保持占用");
+        assertEquals("SWAPPING", itemStatus(b1));
+
+        JsonNode task = callWithHeaders(HttpMethod.POST, "/api/v1/internal/tasks/swap-proposal-expire", null,
+                Map.of("X-Internal-Token", "test-internal-token"));
+        assertEquals(200, statusOf(task));
         assertEquals("IN_SALE", itemStatus(a1));
         assertEquals("IN_SALE", itemStatus(b1));
     }
@@ -515,7 +556,7 @@ class Iteration3AcceptanceTest {
         long dBundle = createBundle(d, List.of(d1));
         long counterProposal = createProposal(d, dBundle, List.of(c1item));
         String counterKey = "ck-" + UUID.randomUUID();
-        Map<String, Object> counterBody = Map.of("targetBundleId", cBundle, "message", "换");
+        Map<String, Object> counterBody = Map.of("targetBundleId", cBundle, "targetItemIds", List.of(d1), "message", "换");
         JsonNode ctr1 = call(HttpMethod.POST, "/api/v1/swap-proposals/" + counterProposal + "/counter", counterBody, c, counterKey);
         assertEquals(201, statusOf(ctr1), "反提案失败: " + ctr1);
         long newProposalId = ctr1.path("data").path("id").asLong();

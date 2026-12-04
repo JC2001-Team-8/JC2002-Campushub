@@ -908,19 +908,29 @@ const API_CATEGORY_CODES: Record<string, string> = {
 };
 
 const API_CONDITION_LABELS: Record<string, string> = {
-  全新: "Like new",
-  几乎全新: "Like new",
+  全新: "New",
+  几乎全新: "Like New",
   轻微使用痕迹: "Good",
   明显使用痕迹: "Fair",
-  有瑕疵: "Poor",
+  有瑕疵: "Used",
+};
+
+const CONDITION_OPTIONS = ["New", "Like New", "Good", "Fair", "Used"];
+
+const normalizeConditionOption = (condition?: string): string => {
+  if (condition === "Like new" || condition === "Excellent") return "Like New";
+  if (condition === "Poor") return "Used";
+  return condition && CONDITION_OPTIONS.includes(condition) ? condition : "Like New";
 };
 
 const API_CONDITION_CODES: Record<string, string> = {
+  New: "BRAND_NEW",
   "Like New": "LIKE_NEW",
   "Like new": "LIKE_NEW",
   Excellent: "LIKE_NEW",
   Good: "LIGHTLY_USED",
   Fair: "WELL_USED",
+  Used: "DEFECTIVE",
   Poor: "DEFECTIVE",
 };
 
@@ -1577,7 +1587,7 @@ function ListingFormPage({
     title: product?.title ?? "",
     description: product?.description ?? "",
     category: product?.category ?? "Textbooks",
-    condition: product?.condition === "Like new" ? "Like New" : product?.condition ?? "Like New",
+    condition: normalizeConditionOption(product?.condition),
     price: product ? String(product.price) : "",
     quantity: product ? String(product.quantity) : "1",
     location: product?.location ?? "Central Campus",
@@ -1677,7 +1687,7 @@ function ListingFormPage({
               </label>
               <label className="block text-[12px] font-semibold text-[#34455d]">Condition
                 <select value={draft.condition} onChange={(event) => update("condition", event.target.value)} className={fieldClass()}>
-                  {["New", "Like New", "Good", "Fair", "Used"].map((item) => <option key={item}>{item}</option>)}
+                  {CONDITION_OPTIONS.map((item) => <option key={item}>{item}</option>)}
                 </select>
               </label>
               <label className="block text-[12px] font-semibold text-[#34455d]">Estimated selling price
@@ -3648,6 +3658,7 @@ function ProductDetails({
 export default function App() {
   // 切片三联调状态：apiReady 为 true 时，登录/商品/购物车/订单/交换均走后端。
   const [apiReady, setApiReady] = useState(false);
+  const [apiFailed, setApiFailed] = useState(false);
   const [apiZones, setApiZones] = useState<api.TradeZone[]>([]);
   const [apiCategories, setApiCategories] = useState<api.Category[]>([]);
   const [apiConditions, setApiConditions] = useState<api.ItemCondition[]>([]);
@@ -3955,9 +3966,10 @@ export default function App() {
         setApiCategories(categories);
         setApiConditions(conditions);
         setApiReady(true);
+        setApiFailed(false);
         const resolver = makeZoneLabel(zones);
-        const page = await api.items.list(0, 100);
-        if (!cancelled) setApiListings(page.items.map((item) => apiItemToProduct(item, null, resolver)));
+        const page = await api.items.list(0, 100).catch(() => null);
+        if (!cancelled && page) setApiListings(page.items.map((item) => apiItemToProduct(item, null, resolver)));
         if (api.getToken()) {
           try {
             const me = await api.auth.me();
@@ -3967,7 +3979,10 @@ export default function App() {
           }
         }
       } catch {
-        if (!cancelled) setApiReady(false);
+        if (!cancelled) {
+          setApiReady(false);
+          setApiFailed(true);
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -4056,6 +4071,8 @@ export default function App() {
     const timer = window.setInterval(() => {
       const timestamp = Date.now();
       setNow(timestamp);
+      // 后端模式下订单状态由服务端定时任务推进，前端只负责倒计时展示。
+      if (apiReady) return;
       setOrders((current) => {
         let changed = false;
         const next = current.map((order) => {
@@ -4076,7 +4093,7 @@ export default function App() {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [apiReady]);
 
   useEffect(() => { try { window.localStorage.setItem("campushub-exchange-packages", JSON.stringify(packages)); } catch { /* session only */ } }, [packages]);
   useEffect(() => { try { window.localStorage.setItem("campushub-exchanges-v2", JSON.stringify(proposals)); } catch { /* session only */ } }, [proposals]);
@@ -4798,7 +4815,8 @@ export default function App() {
   const addNotes = (entries: { userId: string; message: string; proposalId?: string }[]) => setNotifications((current) => [...entries.map((entry, index) => ({ ...entry, id: newId(`N${index}`), createdAt: Date.now(), read: false })), ...current].slice(0, 80));
 
   const orderReviewTargets = (order: Order): { id: string; name: string; reviewed: boolean }[] => {
-    if (!user || order.status !== "Completed") return [];
+    // 订单评价接口属切片四；后端模式下不展示，避免提交到本地演示数据。
+    if (apiReady || !user || order.status !== "Completed") return [];
     const targets: { id: string; name: string }[] = [];
     if (order.buyerId === user.username) {
       const sellers = new Map<string, string>();
@@ -4861,6 +4879,9 @@ export default function App() {
     if (!user || !reviewTarget) return "This review is no longer available. Go back and try again.";
     if (reviewTarget.counterpartyId === user.username) return "You cannot review yourself.";
     if (!rating) return "Select a star rating before submitting.";
+    if (apiReady && reviewTarget.transactionType === "order") {
+      return "订单评价接口属于切片四，当前后端模式暂不支持；交换评价可正常提交。";
+    }
     const duplicate = reviews.some((review) => review.transactionType === reviewTarget.transactionType && review.transactionId === reviewTarget.transactionId && review.reviewerId === user.username);
     if (duplicate) return "You have already submitted a review for this transaction.";
     if (apiReady && reviewTarget.transactionType === "exchange") {
@@ -4868,6 +4889,21 @@ export default function App() {
       try {
         await api.swap.createReview(Number(reviewTarget.transactionId), { rating, content }, api.newIdempotencyKey());
         await refreshProposals();
+        setReviews((current) => [{
+          id: newId("RV"),
+          transactionType: "exchange",
+          transactionId: reviewTarget.transactionId,
+          reviewerId: user.username,
+          reviewerName: user.nickname,
+          reviewerAvatar: user.avatar,
+          recipientId: reviewTarget.counterpartyId,
+          recipientName: reviewTarget.counterpartyName,
+          recipientAvatar: avatarFor(reviewTarget.counterpartyId),
+          rating,
+          tags,
+          feedback: feedback.trim(),
+          createdAt: Date.now(),
+        }, ...current]);
         setReviewTarget(null);
         setView("exchange-details");
         window.scrollTo({ top: 0 });
@@ -5586,7 +5622,7 @@ export default function App() {
                     {apiReady ? (
                       <div className="mt-1 border-t border-[#edf0f4] px-3 py-2.5">
                         <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#19734f]">Backend session</p>
-                        <p className="mt-1 text-[10px] leading-4 text-[#6f7e93]">切片一/二/三接口已连接。购物车、订单、交换均为后端真实数据。</p>
+                        <p className="mt-1 text-[10px] leading-4 text-[#6f7e93]">切片一/二/三接口已连接：购物车、订单、交换为后端真实数据。治理、通知与订单评价尚未接入（切片四），页面仍为本地演示。</p>
                       </div>
                     ) : (
                     <div className="mt-1 border-t border-[#edf0f4] px-3 py-2.5"><p className="mb-2 text-[10px] font-bold uppercase tracking-[0.08em] text-[#8994a5]">Demo accounts (prototype)</p><DemoAccountSwitcher currentId={user.username} onSwitch={switchAccount} />{!isAdmin && <button onClick={() => switchAccount("admin")} className="mt-2 flex w-full items-center gap-2 rounded-xl border border-[#d9c9a4] bg-[#fffbf2] px-2.5 py-1.5 text-left text-[11px] font-bold text-[#7a5a1c] transition hover:border-[#c9a95f]"><Icon name="user" size={14} /> CampusHub Admin (demo mode)</button>}</div>
@@ -5603,6 +5639,12 @@ export default function App() {
           </nav>
         </div>
       </header>
+
+      {!apiReady && apiFailed && (
+        <div className="border-b border-[#f0d9aa] bg-[#fffbf2] px-4 py-2.5 text-center text-[12px] font-semibold text-[#8a6a2c]">
+          无法连接后端，当前为本地演示模式；购物车、订单、交换不会写入数据库。请启动后端后刷新页面。
+        </div>
+      )}
 
       {currentBan && !isAdmin && (
         <div className="border-b border-[#f2c7cb] bg-[#fff5f5] px-4 py-2.5 text-center text-[12px] font-semibold text-[#a4232f]">

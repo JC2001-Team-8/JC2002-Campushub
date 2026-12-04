@@ -208,6 +208,7 @@ public class SwapServiceImpl implements SwapService {
         if (b.get("deleted_at") != null) return null; // 幂等：重复删除返回 204
         String status = (String) b.get("status");
         if ("IN_SWAP".equals(status) || "OCCUPIED".equals(status)) throw new DomainException(ErrorCode.SWAP_BUNDLE_LOCKED);
+        if ("COMPLETED".equals(status)) throw new DomainException(ErrorCode.SWAP_BUNDLE_STATUS_NOT_EDITABLE);
         jdbc.update("UPDATE swap_bundles SET deleted_at=now(), version=version+1, updated_by=? "
                 + "WHERE id=? AND owner_id=? AND deleted_at IS NULL", uid, bundleId, uid);
         jdbc.update("UPDATE swap_bundle_items SET item_status='RELEASED', released_at=now(), release_reason='BUNDLE_DELETED', updated_by=? "
@@ -353,6 +354,7 @@ public class SwapServiceImpl implements SwapService {
         String status = (String) p.get("status");
         if ("ACCEPTED".equals(status) || "COMPLETED".equals(status)) throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_ACCEPTED);
         if (!"PENDING".equals(status)) throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_FINALIZED);
+        ensureProposalNotExpired(p);
 
         int n = jdbc.update("UPDATE swap_proposals SET status='ACCEPTED', accepted_at=now(), version=version+1, updated_by=? "
                 + "WHERE id=? AND status='PENDING'", uid, proposalId);
@@ -394,6 +396,7 @@ public class SwapServiceImpl implements SwapService {
         String status = (String) p.get("status");
         if ("REJECTED".equals(status)) return proposalDetail(proposalId, uid); // IDEM-A
         if (!"PENDING".equals(status)) throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_FINALIZED);
+        ensureProposalNotExpired(p);
 
         int n = jdbc.update("UPDATE swap_proposals SET status='REJECTED', termination_reason='TARGET_REJECTED', "
                 + "version=version+1, updated_by=? WHERE id=? AND status='PENDING'", uid, proposalId);
@@ -416,7 +419,12 @@ public class SwapServiceImpl implements SwapService {
         if (((Number) p.get("target_id")).longValue() != uid) throw new DomainException(ErrorCode.FORBIDDEN);
         if (((Number) p.get("counter_depth")).intValue() >= 1) throw new DomainException(ErrorCode.SWAP_COUNTER_NOT_ALLOWED);
         if (!"PENDING".equals((String) p.get("status"))) throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_FINALIZED);
-        if (body == null || body.getTargetBundleId() == null) throw new DomainException(ErrorCode.VALIDATION_ERROR);
+        ensureProposalNotExpired(p);
+        if (body == null || body.getTargetBundleId() == null || body.getTargetItemIds() == null
+                || body.getTargetItemIds().isEmpty()) {
+            throw new DomainException(ErrorCode.VALIDATION_ERROR, "反提案必须提供 targetBundleId 与 targetItemIds",
+                    Collections.singletonMap("field", "targetItemIds"));
+        }
 
         // 原提议终结并释放
         int n = jdbc.update("UPDATE swap_proposals SET status='COUNTERED', termination_reason='COUNTERED', "
@@ -424,34 +432,57 @@ public class SwapServiceImpl implements SwapService {
         if (n != 1) throw new DomainException(ErrorCode.SWAP_COUNTER_NOT_ALLOWED);
         releaseAll(proposalId, uid, "COUNTERED");
 
-        // 新提议：proposer=原 target，target=原 proposer，want=原 offer 商品
-        List<Long> wantIds = jdbc.queryForList("SELECT item_id FROM swap_proposal_items WHERE swap_proposal_id=? ORDER BY id",
-                Long.class, proposalId);
+        // 新提议：proposer=原 target，target=原 proposer；want=targetItemIds（原发起方提供的物品）
+        Long targetId = ((Number) p.get("proposer_id")).longValue();
+        Long zoneId = ((Number) p.get("trade_zone_id")).longValue();
         Map<String, Object> newBundle = ownedBundle(body.getTargetBundleId(), uid);
         if (!"PACKED".equals(newBundle.get("status"))) throw new DomainException(ErrorCode.SWAP_BUNDLE_LOCKED);
+        if (((Number) newBundle.get("trade_zone_id")).longValue() != zoneId.longValue()) {
+            throw new DomainException(ErrorCode.TRADE_ZONE_MISMATCH);
+        }
         List<Map<String, Object>> bundleItems = jdbc.queryForList(
                 "SELECT sbi.item_id, sbi.price_snapshot FROM swap_bundle_items sbi WHERE sbi.swap_bundle_id=? AND sbi.item_status='ACTIVE' ORDER BY sbi.id",
                 body.getTargetBundleId());
         if (bundleItems.isEmpty() || bundleItems.size() > MAX_BUNDLE_ITEMS) throw new DomainException(ErrorCode.SWAP_BUNDLE_ITEM_COUNT_OUT_OF_RANGE);
 
-        BigDecimal offerTotal = BigDecimal.ZERO, wantTotal = BigDecimal.ZERO;
-        for (Long itemId : wantIds) {
-            Map<String, Object> it = itemRow(itemId);
-            requireInSale(it);
-            wantTotal = wantTotal.add((BigDecimal) it.get("estimated_price"));
-        }
+        BigDecimal offerTotal = BigDecimal.ZERO;
         for (Map<String, Object> bi : bundleItems) {
             Map<String, Object> it = itemRow(((Number) bi.get("item_id")).longValue());
+            if (((Number) it.get("seller_id")).longValue() != uid.longValue()) {
+                throw new DomainException(ErrorCode.SWAP_BUNDLE_ITEM_NOT_OWNED);
+            }
             requireInSale(it);
+            if (((Number) it.get("trade_zone_id")).longValue() != zoneId.longValue()) {
+                throw new DomainException(ErrorCode.TRADE_ZONE_MISMATCH);
+            }
             offerTotal = offerTotal.add((BigDecimal) bi.get("price_snapshot"));
+        }
+
+        List<Long> wantIds = distinct(body.getTargetItemIds());
+        Set<Long> originalIds = new HashSet<>(proposalItemIds(proposalId));
+        BigDecimal wantTotal = BigDecimal.ZERO;
+        for (Long itemId : wantIds) {
+            if (itemId == null) throw new DomainException(ErrorCode.VALIDATION_ERROR, "targetItemIds 不能包含空值",
+                    Collections.singletonMap("field", "targetItemIds"));
+            Map<String, Object> it = itemRow(itemId);
+            if (((Number) it.get("seller_id")).longValue() != targetId.longValue() || !originalIds.contains(itemId)) {
+                throw new DomainException(ErrorCode.VALIDATION_ERROR,
+                        "targetItemIds 必须属于原提议发起方且包含在原提议中",
+                        Collections.singletonMap("field", "targetItemIds"));
+            }
+            requireInSale(it);
+            if (((Number) it.get("trade_zone_id")).longValue() != zoneId.longValue()) {
+                throw new DomainException(ErrorCode.TRADE_ZONE_MISMATCH);
+            }
+            wantTotal = wantTotal.add((BigDecimal) it.get("estimated_price"));
         }
 
         Long newId = jdbc.queryForObject(
                 "INSERT INTO swap_proposals(proposal_no, proposer_id, target_id, proposer_bundle_id, target_bundle_id, parent_proposal_id, trade_zone_id, "
                 + "status, counter_depth, message, estimated_total_offer, estimated_total_want, expires_at, created_by) "
                 + "VALUES (?,?,?,?,?,?,?,'PENDING',1,?,?::numeric,?::numeric,?,?) RETURNING id",
-                Long.class, nextNo(), uid, p.get("proposer_id"), body.getTargetBundleId(), p.get("proposer_bundle_id"), proposalId,
-                p.get("trade_zone_id"), body.getMessage(), offerTotal.toPlainString(), wantTotal.toPlainString(),
+                Long.class, nextNo(), uid, targetId, body.getTargetBundleId(), p.get("proposer_bundle_id"), proposalId,
+                zoneId, body.getMessage(), offerTotal.toPlainString(), wantTotal.toPlainString(),
                 Timestamp.from(Instant.now().plus(PROPOSAL_TTL)), uid);
 
         for (Map<String, Object> bi : bundleItems) {
@@ -488,6 +519,7 @@ public class SwapServiceImpl implements SwapService {
         String status = (String) p.get("status");
         if ("CANCELLED".equals(status)) return proposalDetail(proposalId, uid); // IDEM-A
         if (!"PENDING".equals(status)) throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_FINALIZED);
+        ensureProposalNotExpired(p);
         int n = jdbc.update("UPDATE swap_proposals SET status='CANCELLED', termination_reason='PROPOSER_CANCELLED', "
                 + "version=version+1, updated_by=? WHERE id=? AND status='PENDING'", uid, proposalId);
         if (n != 1) throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_FINALIZED);
@@ -639,6 +671,13 @@ public class SwapServiceImpl implements SwapService {
     // 内部工具
     // =================================================================
 
+    private void ensureProposalNotExpired(Map<String, Object> p) {
+        Timestamp expiresAt = (Timestamp) p.get("expires_at");
+        if (expiresAt != null && !expiresAt.toInstant().isAfter(Instant.now())) {
+            throw new DomainException(ErrorCode.SWAP_PROPOSAL_ALREADY_FINALIZED, "交换提议已过期");
+        }
+    }
+
     private void releaseAll(Long proposalId, Long actor, String reason) {
         Map<String, Object> p = proposalRow(proposalId);
         for (Long itemId : proposalItemIds(proposalId)) items.releaseSwapOccupation(itemId, proposalId, actor, reason);
@@ -701,7 +740,7 @@ public class SwapServiceImpl implements SwapService {
                 + "FROM swap_bundle_items sbi JOIN items i ON i.id=sbi.item_id "
                 + "JOIN categories c ON c.id=i.category_id JOIN item_conditions ic ON ic.id=i.condition_id "
                 + "JOIN trade_zones tz ON tz.id=i.trade_zone_id JOIN users su ON su.id=i.seller_id "
-                + "WHERE sbi.swap_bundle_id=? AND sbi.item_status='ACTIVE' ORDER BY sbi.id", bundleId)) {
+                + "WHERE sbi.swap_bundle_id=? AND sbi.item_status IN ('ACTIVE','COMPLETED') ORDER BY sbi.id", bundleId)) {
             SwapBundleItem bi = new SwapBundleItem();
             bi.setId(((Number) row.get("id")).longValue());
             bi.setItemId(((Number) row.get("item_id")).longValue());
@@ -727,7 +766,7 @@ public class SwapServiceImpl implements SwapService {
         s.setTradeZoneId(rs.getLong("trade_zone_id"));
         s.setPackedAt(instant(rs.getTimestamp("packed_at")));
         s.setCreatedAt(instant(rs.getTimestamp("created_at")));
-        s.setItemCount(jdbc.queryForObject("SELECT count(*) FROM swap_bundle_items WHERE swap_bundle_id=? AND item_status='ACTIVE'",
+        s.setItemCount(jdbc.queryForObject("SELECT count(*) FROM swap_bundle_items WHERE swap_bundle_id=? AND item_status IN ('ACTIVE','COMPLETED')",
                 Integer.class, rs.getLong("id")));
         return s;
     }
@@ -808,12 +847,13 @@ public class SwapServiceImpl implements SwapService {
         d.setWantItems(wants);
 
         Timestamp expires = (Timestamp) p.get("expires_at");
+        boolean expired = expires != null && !expires.toInstant().isAfter(Instant.now());
         if (expires != null) {
             d.setExpiresAt(expires.toInstant());
             d.setRemainingSeconds(Math.max(0, Duration.between(Instant.now(), expires.toInstant()).getSeconds()));
         }
 
-        boolean pending = "PENDING".equals(status);
+        boolean pending = "PENDING".equals(status) && !expired;
         d.setCanAccept(target && pending);
         d.setCanReject(target && pending);
         d.setCanCounter(target && pending && ((Number) p.get("counter_depth")).intValue() == 0);

@@ -505,7 +505,7 @@ export const orders = {
   pay: (orderId: number, idempotencyKey: string) =>
     request<PaymentResult>(`/orders/${orderId}/mock-pay`, { method: "POST", body: { confirm: true }, idempotencyKey }),
   cancel: (orderId: number, idempotencyKey?: string) =>
-    request<OrderDetail>(`/orders/${orderId}/cancel`, { method: "POST", body: { reason: "BUYER_CANCELLED" }, idempotencyKey }),
+    request<OrderDetail>(`/orders/${orderId}/cancel`, { method: "POST", body: { reason: "Buyer cancelled" }, idempotencyKey }),
   selectPickupPoint: (orderId: number, body: { pickupPointId: number; version?: number }, idempotencyKey?: string) =>
     request<OrderDetail>(`/orders/${orderId}/pickup-point`, { method: "PUT", body, idempotencyKey }),
   deliver: (orderId: number, idempotencyKey?: string) =>
