@@ -42,6 +42,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Service
 public class OrderServiceImpl implements OrderService {
+    private final com.jc2001.campustrade.security.TradingAccess tradingAccess;
 
     private static final Duration PAYMENT_WINDOW = Duration.ofMinutes(30);
     private static final Duration REVIEW_WINDOW = Duration.ofDays(7);
@@ -60,6 +61,7 @@ public class OrderServiceImpl implements OrderService {
             + "JOIN users bu ON bu.id=o.buyer_id "
             + "JOIN users su ON su.id=o.seller_id ";
 
+    private final com.jc2001.campustrade.service.governance.DomainEvents notifications;
     private final JdbcTemplate jdbc;
     private final ItemService items;
     private final IdempotencyService idempotency;
@@ -67,7 +69,11 @@ public class OrderServiceImpl implements OrderService {
     private final TransactionTemplate requiresNewTx;
 
     public OrderServiceImpl(JdbcTemplate jdbc, ItemService items, IdempotencyService idempotency,
-                            BusinessEventPublisher events, PlatformTransactionManager txManager) {
+            BusinessEventPublisher events, PlatformTransactionManager txManager,
+            com.jc2001.campustrade.service.governance.DomainEvents notifications,
+            com.jc2001.campustrade.security.TradingAccess tradingAccess) {
+        this.notifications=notifications;
+        this.tradingAccess=tradingAccess;
         this.jdbc = jdbc;
         this.items = items;
         this.idempotency = idempotency;
@@ -110,6 +116,10 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
+        // Acquire all item locks in a stable order before mutating any occupation.
+        java.util.SortedSet<Long> lockIds=new java.util.TreeSet<>();
+        for(Map<String,Object> row:rows)lockIds.add(((Number)row.get("item_id")).longValue());
+        for(Long itemId:lockIds)items.lockForGovernance(itemId);
         // C-02 / R-05：按卖家拆单
         Map<Long, List<Map<String, Object>>> bySeller = new LinkedHashMap<>();
         for (Map<String, Object> r : rows) {
@@ -139,6 +149,7 @@ public class OrderServiceImpl implements OrderService {
                         + "VALUES (?,?,?,?::numeric,?,?)", orderId, itemId, r.get("title"),
                         ((BigDecimal) r.get("estimated_price")).toPlainString(), r.get("condition_name"), uid);
             }
+            notifications.order("ORDER_CREATED",orderId,uid);
             created.add(orderId);
             events.publish(BusinessEventKey.ORDER_SUBMITTED, Map.of(
                     "orderId", orderId, "buyerId", uid, "sellerId", sellerId,
@@ -273,6 +284,7 @@ public class OrderServiceImpl implements OrderService {
                 + "VALUES (?,?,'MOCK','SUCCEEDED',?::numeric,?)", orderId, uid, amount.toPlainString(), uid);
         events.publish(BusinessEventKey.ORDER_PAID, Map.of(
                 "orderId", orderId, "buyerId", uid, "amount", amount.toPlainString()));
+        notifications.order("ORDER_PAID",orderId,uid);
         return paymentResult(orderRow(orderId));
     }
 
@@ -299,6 +311,7 @@ public class OrderServiceImpl implements OrderService {
         for (Long itemId : orderItemIds(orderId)) items.releaseOrderOccupation(itemId, orderId, uid, "BUYER_CANCELLED");
         events.publish(BusinessEventKey.ORDER_CANCELLED, Map.of(
                 "orderId", orderId, "buyerId", uid, "reason", "BUYER_CANCELLED"));
+        notifications.order("ORDER_CANCELLED",orderId,uid);
         return detail(orderId, uid, true);
     }
 
@@ -311,6 +324,7 @@ public class OrderServiceImpl implements OrderService {
         for (Long itemId : orderItemIds(orderId)) items.releaseOrderOccupation(itemId, orderId, actorId, "PAYMENT_TIMEOUT");
         events.publish(BusinessEventKey.ORDER_TIMEOUT_RELEASED, Map.of(
                 "orderId", orderId, "reason", "PAYMENT_TIMEOUT"));
+        notifications.order("ORDER_TIMEOUT_CANCELLED",orderId,null);
         return true;
     }
 
@@ -348,10 +362,10 @@ public class OrderServiceImpl implements OrderService {
 
     @Override @Transactional public OrderDetail markOrderDelivered(Long orderId, String idempotencyKey) {
         Long uid = currentUserId();
-        ensureNotRestricted(uid);
         Map<String, Object> o = orderRow(orderId);
         if (!Long.valueOf(((Number) o.get("seller_id")).longValue()).equals(uid)) throw new DomainException(ErrorCode.FORBIDDEN);
 
+        tradingAccess.requireOrderSettlement(uid,orderId);
         String status = (String) o.get("status");
         if ("DELIVERED".equals(status) || "COMPLETED".equals(status)) return detail(orderId, uid, true); // IDEM-A
         if (!"PAID".equals(status)) throw new DomainException(ErrorCode.ORDER_STATUS_NOT_DELIVERABLE);
@@ -366,15 +380,16 @@ public class OrderServiceImpl implements OrderService {
             throw new DomainException(ErrorCode.ORDER_STATUS_NOT_DELIVERABLE);
         }
         events.publish(BusinessEventKey.ORDER_DELIVERED, Map.of("orderId", orderId, "sellerId", uid));
+        notifications.order("ORDER_DELIVERED",orderId,uid);
         return detail(orderId, uid, true);
     }
 
     @Override @Transactional public OrderDetail confirmOrderReceipt(Long orderId, String idempotencyKey) {
         Long uid = currentUserId();
-        ensureNotRestricted(uid);
         Map<String, Object> o = orderRow(orderId);
         if (!Long.valueOf(((Number) o.get("buyer_id")).longValue()).equals(uid)) throw new DomainException(ErrorCode.FORBIDDEN);
 
+        tradingAccess.requireOrderSettlement(uid,orderId);
         String status = (String) o.get("status");
         if ("COMPLETED".equals(status)) return detail(orderId, uid, true); // IDEM-A
         if (!"DELIVERED".equals(status)) throw new DomainException(ErrorCode.ORDER_STATUS_NOT_DELIVERED);
@@ -389,6 +404,7 @@ public class OrderServiceImpl implements OrderService {
         }
         for (Long itemId : orderItemIds(orderId)) items.markSold(itemId, uid);
         events.publish(BusinessEventKey.ORDER_COMPLETED, Map.of("orderId", orderId, "buyerId", uid));
+        notifications.order("ORDER_COMPLETED",orderId,uid);
         return detail(orderId, uid, true);
     }
 
@@ -546,16 +562,7 @@ public class OrderServiceImpl implements OrderService {
         if (n == null || n == 0) throw new DomainException(ErrorCode.TRADE_ZONE_NOT_SELECTED);
     }
 
-    private void ensureNotRestricted(Long uid) {
-        Map<String, Object> user;
-        try {
-            user = jdbc.queryForMap("SELECT status::text status, role::text role FROM users WHERE id=?", uid);
-        } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
-            throw new DomainException(ErrorCode.USER_NOT_FOUND);
-        }
-        if ("RESTRICTED".equals(user.get("status"))) throw new DomainException(ErrorCode.USER_RESTRICTED_CANNOT_WRITE);
-        if ("ADMIN".equals(user.get("role"))) throw new DomainException(ErrorCode.AUTH_FORBIDDEN_TRADING_AS_ADMIN);
-    }
+    private void ensureNotRestricted(Long uid) {tradingAccess.requireWritable(uid);}
 
     private boolean isAdmin() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
@@ -573,4 +580,15 @@ public class OrderServiceImpl implements OrderService {
         if (value instanceof Timestamp) return ((Timestamp) value).toInstant();
         return null;
     }
+
+    @Override public boolean cancelForGovernance(Long orderId,Long actor,String reason) {
+        int n=jdbc.update("UPDATE orders SET status='CANCELLED',cancelled_at=now(),cancel_reason='ADMIN_TAKEDOWN',cancel_note=?,version=version+1,updated_by=? WHERE id=? AND status IN ('PENDING_PAYMENT','PAID','DELIVERED')",reason,actor,orderId);
+        if(n==0)return false;
+        for(Long id:orderItemIds(orderId))items.releaseOrderOccupation(id,orderId,actor,"ADMIN_TAKEDOWN");
+        notifications.order("ORDER_ADMIN_CANCELLED",orderId,actor);return true;
+    }
+    @Override public void lockForReview(Long orderId) {jdbc.queryForList("SELECT id FROM orders WHERE id=? FOR UPDATE",orderId);}
+    @Override public void recordReviewStatus(Long orderId,String status) {jdbc.update("UPDATE orders SET review_status=?::review_status,version=version+1 WHERE id=? AND status='COMPLETED' AND review_status<>'WINDOW_CLOSED'",status,orderId);}
+    @Override public boolean closeReviewWindow(Long orderId) {return jdbc.update("UPDATE orders SET review_status='WINDOW_CLOSED',version=version+1 WHERE id=? AND status='COMPLETED' AND review_status NOT IN ('WINDOW_CLOSED','BOTH_REVIEWED') AND now()>=review_deadline",orderId)==1;}
+
 }

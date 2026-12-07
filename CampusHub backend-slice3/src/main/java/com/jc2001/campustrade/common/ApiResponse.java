@@ -43,7 +43,7 @@ public class ApiResponse<T> {
         this.code = code;
         this.message = message;
         this.data = data;
-        this.traceId = traceId;
+        this.traceId = traceId != null ? traceId : org.slf4j.MDC.get("traceId");
         this.timestamp = Instant.now();
     }
 

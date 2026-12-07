@@ -137,7 +137,20 @@ public enum ErrorCode {
     REVIEW_TRANSACTION_NOT_COMPLETED("REVIEW_TRANSACTION_NOT_COMPLETED", HttpStatus.CONFLICT, "交易未完成不可评价"),
     REVIEW_WINDOW_CLOSED("REVIEW_WINDOW_CLOSED", HttpStatus.CONFLICT, "互评窗口已关闭"),
     REVIEW_ALREADY_SUBMITTED("REVIEW_ALREADY_SUBMITTED", HttpStatus.CONFLICT, "该方已评价过"),
-    REVIEW_RATING_OUT_OF_RANGE("REVIEW_RATING_OUT_OF_RANGE", HttpStatus.BAD_REQUEST, "评分越界");
+    REVIEW_RATING_OUT_OF_RANGE("REVIEW_RATING_OUT_OF_RANGE", HttpStatus.BAD_REQUEST, "评分越界"),
+    AUTH_ADMIN_REQUIRED("AUTH_ADMIN_REQUIRED", org.springframework.http.HttpStatus.valueOf(403), "仅管理员可执行此操作"),
+    VALIDATION_REASON_REQUIRED("VALIDATION_REASON_REQUIRED", org.springframework.http.HttpStatus.valueOf(400), "请填写原因或处理意见"),
+    REPORT_NOT_FOUND("REPORT_NOT_FOUND", org.springframework.http.HttpStatus.valueOf(404), "举报记录不存在"),
+    REPORT_OWN_ITEM_NOT_ALLOWED("REPORT_OWN_ITEM_NOT_ALLOWED", org.springframework.http.HttpStatus.valueOf(422), "不能举报自己的商品"),
+    REPORT_ALREADY_HANDLED("REPORT_ALREADY_HANDLED", org.springframework.http.HttpStatus.valueOf(409), "该举报已处理"),
+    GOVERNANCE_PENALTY_NOT_FOUND("GOVERNANCE_PENALTY_NOT_FOUND", org.springframework.http.HttpStatus.valueOf(404), "处罚记录不存在"),
+    GOVERNANCE_ACTIVE_PENALTY_EXISTS("GOVERNANCE_ACTIVE_PENALTY_EXISTS", org.springframework.http.HttpStatus.valueOf(409), "该用户已有生效中的处罚"),
+    GOVERNANCE_CANNOT_PUNISH_ADMIN("GOVERNANCE_CANNOT_PUNISH_ADMIN", org.springframework.http.HttpStatus.valueOf(403), "不能处罚管理员账号"),
+    GOVERNANCE_PENALTY_ALREADY_RESOLVED("GOVERNANCE_PENALTY_ALREADY_RESOLVED", org.springframework.http.HttpStatus.valueOf(409), "该处罚已解除或已到期"),
+    APPEAL_NOT_FOUND("APPEAL_NOT_FOUND", org.springframework.http.HttpStatus.valueOf(404), "申诉记录不存在"),
+    APPEAL_ALREADY_EXISTS("APPEAL_ALREADY_EXISTS", org.springframework.http.HttpStatus.valueOf(409), "该处罚已提交过申诉"),
+    APPEAL_PENALTY_NOT_ACTIVE("APPEAL_PENALTY_NOT_ACTIVE", org.springframework.http.HttpStatus.valueOf(409), "该处罚当前不可申诉"),
+    APPEAL_ALREADY_RESOLVED("APPEAL_ALREADY_RESOLVED", org.springframework.http.HttpStatus.valueOf(409), "该申诉已处理");
 
     // 切片 1–3 所需错误码已按 error-codes.md 落地；
     // 切片 4 的治理/举报/申诉/通知错误码在实现对应域时继续补齐，不得自造码名。

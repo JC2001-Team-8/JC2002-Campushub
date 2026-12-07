@@ -1,0 +1,35 @@
+services:
+  database:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: campus_trade
+      POSTGRES_USER: campus_trade
+      POSTGRES_PASSWORD: campus_trade
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U campus_trade -d campus_trade"]
+      interval: 2s
+      timeout: 5s
+      retries: 40
+  tests:
+    image: maven:3.9.9-eclipse-temurin-11
+    working_dir: /workspace
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/campus_trade
+      SPRING_DATASOURCE_USERNAME: campus_trade
+      SPRING_DATASOURCE_PASSWORD: campus_trade
+      APP_JWT_SECRET: slice4_test_only_secret_at_least_32_bytes_0000
+      APP_INTERNAL_TOKEN: slice4-test-internal-token
+      APP_TASKS_ENABLED: "false"
+      MAVEN_OPTS: -Xmx768m -Dfile.encoding=UTF-8
+    volumes:
+      - .:/workspace
+      - maven_cache:/root/.m2
+    command: [mvn, -B, -ntp, clean, package]
+volumes:
+  maven_cache:

@@ -50,7 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
-        "app.internal.token=test-internal-token"
+        "app.internal.token=test-internal-token", "app.tasks.enabled=false"
 })
 class Iteration3AcceptanceTest {
 

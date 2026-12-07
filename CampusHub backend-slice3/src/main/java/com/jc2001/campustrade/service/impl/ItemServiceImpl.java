@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ItemServiceImpl implements ItemService {
+    private final com.jc2001.campustrade.security.TradingAccess tradingAccess;
     private final JdbcTemplate jdbc;
     private final UserRepository users;
     private final IdempotencyService idempotency;
@@ -28,7 +29,8 @@ public class ItemServiceImpl implements ItemService {
             + "FROM items i JOIN categories c ON c.id=i.category_id JOIN item_conditions ic ON ic.id=i.condition_id "
             + "JOIN trade_zones z ON z.id=i.trade_zone_id JOIN users u ON u.id=i.seller_id ";
 
-    public ItemServiceImpl(JdbcTemplate jdbc, UserRepository users, IdempotencyService idempotency) {
+    public ItemServiceImpl(JdbcTemplate jdbc, UserRepository users, IdempotencyService idempotency, com.jc2001.campustrade.security.TradingAccess tradingAccess) {
+        this.tradingAccess=tradingAccess;
         this.jdbc=jdbc; this.users=users; this.idempotency=idempotency;
     }
 
@@ -121,6 +123,7 @@ public class ItemServiceImpl implements ItemService {
     // ------------------------------------------------------------------
 
     @Override public void occupyForOrder(Long itemId, Long orderId, Long actorId) {
+        lockForGovernance(itemId);
         int n = jdbc.update("UPDATE items SET status='RESERVED', version=version+1, updated_by=? "
                 + "WHERE id=? AND status='IN_SALE' AND deleted_at IS NULL", actorId, itemId);
         if (n != 1) {
@@ -149,6 +152,7 @@ public class ItemServiceImpl implements ItemService {
     }
 
     @Override public void occupyForSwap(Long itemId, Long proposalId, Long actorId) {
+        lockForGovernance(itemId);
         int n = jdbc.update("UPDATE items SET status='SWAPPING', version=version+1, updated_by=? "
                 + "WHERE id=? AND status='IN_SALE' AND deleted_at IS NULL", actorId, itemId);
         if (n != 1) {
@@ -182,7 +186,7 @@ public class ItemServiceImpl implements ItemService {
 
     private Map<String,Object> item(Long id){try{return jdbc.queryForMap("SELECT * FROM items WHERE id=? AND deleted_at IS NULL",id);}catch(org.springframework.dao.EmptyResultDataAccessException ex){throw new DomainException(ErrorCode.ITEM_NOT_FOUND);}}
     private Map<String,Object> ownedItem(Long uid,Long id){Map<String,Object> i=item(id);if(!Objects.equals(uid,((Number)i.get("seller_id")).longValue()))throw new DomainException(ErrorCode.FORBIDDEN);return i;}
-    private void ensureWritable(Long uid){UserEntity u=users.findById(uid).orElseThrow(()->new DomainException(ErrorCode.USER_NOT_FOUND));if("RESTRICTED".equals(u.getStatus()))throw new DomainException(ErrorCode.USER_RESTRICTED_CANNOT_WRITE);if("ADMIN".equals(u.getRole()))throw new DomainException(ErrorCode.AUTH_FORBIDDEN_TRADING_AS_ADMIN);}
+    private void ensureWritable(Long uid){tradingAccess.requireWritable(uid);}
     private void ensureNotAdmin(Long uid){UserEntity u=users.findById(uid).orElseThrow(()->new DomainException(ErrorCode.USER_NOT_FOUND));if("ADMIN".equals(u.getRole()))throw new DomainException(ErrorCode.AUTH_FORBIDDEN_TRADING_AS_ADMIN);}
     private void validateImageUrls(List<String> urls){for(String url:urls)if(url==null||url.length()>255||!url.startsWith("/static/uploads/")||url.contains("..")||url.contains("\\"))throw new DomainException(ErrorCode.VALIDATION_ERROR);}
     private RowMapper<ItemSummary> summaryMapper(){return (rs,n)->{ItemSummary x=new ItemSummary();x.setId(rs.getLong("id"));x.setTitle(rs.getString("title"));x.setCoverImageUrl(rs.getString("cover"));x.setEstimatedPrice(DecimalString.of(rs.getBigDecimal("estimated_price")));x.setCurrency("CNY");x.setStatus(ItemStatus.valueOf(rs.getString("status")));x.setSwapPreference(SwapPreference.valueOf(rs.getString("swap_preference")));x.setCategoryId(rs.getLong("category_id"));x.setCategoryName(rs.getString("category_name"));x.setConditionId(rs.getLong("condition_id"));x.setConditionName(rs.getString("condition_name"));x.setTradeZoneId(rs.getLong("trade_zone_id"));x.setTradeZoneName(rs.getString("zone_name"));x.setSellerId(rs.getLong("seller_id"));x.setSellerNickname(rs.getString("seller_nickname"));Timestamp t=rs.getTimestamp("published_at");if(t!=null)x.setPublishedAt(t.toInstant());return x;};}
@@ -192,4 +196,19 @@ public class ItemServiceImpl implements ItemService {
         TradeZone z=new TradeZone();z.setId(rs.getLong("trade_zone_id"));z.setCode(rs.getString("zone_code"));z.setName(rs.getString("zone_name"));d.setTradeZone(z);
         UserProfile seller=new UserProfile();seller.setId(rs.getLong("seller_id"));seller.setNickname(rs.getString("seller_nickname"));seller.setAvatarUrl(rs.getString("seller_avatar"));d.setSeller(seller);
         d.setImages(jdbc.query("SELECT * FROM item_images WHERE item_id=? ORDER BY sort_order,id",(r,n)->{ItemImage im=new ItemImage();im.setId(r.getLong("id"));im.setImageUrl(r.getString("image_url"));im.setSortOrder(r.getInt("sort_order"));im.setContentType(r.getString("content_type"));im.setFileSize((Integer)r.getObject("file_size"));return im;},rs.getLong("id")));if("BANNED".equals(rs.getString("status")))d.setBannedReason(rs.getString("banned_reason"));return d;}
+
+    @Override public void lockForGovernance(Long itemId) {
+        jdbc.queryForList("SELECT pg_advisory_xact_lock(?::bigint)",-itemId);
+    }
+    @Override public boolean banForGovernance(Long itemId,Long actor,String reason) {
+        lockForGovernance(itemId);
+        return jdbc.update("UPDATE items SET status='BANNED',banned_reason=?,banned_at=now(),banned_by=?,version=version+1,updated_by=? WHERE id=? AND deleted_at IS NULL AND status NOT IN ('BANNED','SOLD')",reason,actor,actor,itemId)==1;
+    }
+    @Override public boolean restoreForGovernance(Long itemId,Long actor,String reason,String status) {
+        lockForGovernance(itemId);
+        if(!Arrays.asList("IN_SALE","OFF_SHELF").contains(status))throw new DomainException(ErrorCode.VALIDATION_ERROR);
+        if(jdbc.queryForObject("SELECT count(*) FROM item_occupations WHERE item_id=? AND released_at IS NULL",Long.class,itemId)>0)throw new DomainException(ErrorCode.ITEM_LOCKED_BY_OCCUPATION);
+        return jdbc.update("UPDATE items SET status=?::item_status,banned_reason=NULL,banned_at=NULL,banned_by=NULL,version=version+1,updated_by=? WHERE id=? AND status='BANNED' AND NOT EXISTS(SELECT 1 FROM item_occupations oc WHERE oc.item_id=items.id AND oc.released_at IS NULL)",status,actor,itemId)==1;
+    }
+
 }

@@ -140,7 +140,7 @@ public class SecurityConfig {
                 .authenticationEntryPoint((request, response, authException) ->
                         writeError(response, request, ErrorCode.UNAUTHORIZED, "未登录或登录态已失效，请重新登录"))
                 .accessDeniedHandler((request, response, accessDeniedException) ->
-                        writeError(response, request, ErrorCode.FORBIDDEN, "无权执行该操作"))
+                        writeError(response, request, request.getRequestURI().startsWith("/api/v1/admin/") ? ErrorCode.AUTH_ADMIN_REQUIRED : ErrorCode.FORBIDDEN, "无权执行该操作"))
                 .and()
                 // 路径授权规则
                 .authorizeRequests()

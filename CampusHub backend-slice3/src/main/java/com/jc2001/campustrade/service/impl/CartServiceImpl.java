@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class CartServiceImpl implements CartService {
+    private final com.jc2001.campustrade.security.TradingAccess tradingAccess;
 
     private static final String SELECT =
             "SELECT ci.id cart_item_id, ci.quantity, ci.created_at added_at, "
@@ -46,7 +47,8 @@ public class CartServiceImpl implements CartService {
     private final JdbcTemplate jdbc;
     private final UserRepository users;
 
-    public CartServiceImpl(JdbcTemplate jdbc, UserRepository users) {
+    public CartServiceImpl(JdbcTemplate jdbc, UserRepository users, com.jc2001.campustrade.security.TradingAccess tradingAccess) {
+        this.tradingAccess=tradingAccess;
         this.jdbc = jdbc;
         this.users = users;
     }
@@ -207,11 +209,7 @@ public class CartServiceImpl implements CartService {
         }
     }
 
-    private void ensureNotRestricted(Long uid) {
-        UserEntity u = users.findById(uid).orElseThrow(() -> new DomainException(ErrorCode.USER_NOT_FOUND));
-        if ("RESTRICTED".equals(u.getStatus())) throw new DomainException(ErrorCode.USER_RESTRICTED_CANNOT_WRITE);
-        if ("ADMIN".equals(u.getRole())) throw new DomainException(ErrorCode.AUTH_FORBIDDEN_TRADING_AS_ADMIN);
-    }
+    private void ensureNotRestricted(Long uid) {tradingAccess.requireWritable(uid);}
 
     private Long currentUserId() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();

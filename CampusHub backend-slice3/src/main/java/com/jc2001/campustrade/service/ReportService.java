@@ -47,4 +47,14 @@ public interface ReportService {
      */
     Report getMyReport(Long reportId);
 
+
+    Submission submitReport(Long itemId,String key,CreateReportRequest body);
+    class Submission {
+        private Report report;private boolean duplicate;
+        public Submission(){}
+        public Report getReport(){return report;}
+        public void setReport(Report report){this.report=report;}
+        public boolean isDuplicate(){return duplicate;}
+        public void setDuplicate(boolean duplicate){this.duplicate=duplicate;}
+    }
 }

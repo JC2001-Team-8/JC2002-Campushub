@@ -157,6 +157,9 @@ public interface SwapService {
      */
     Review createSwapReview(Long proposalId, String idempotencyKey, CreateReviewRequest body);
 
+
+    boolean voidForGovernance(Long proposalId,Long actor,String reason);
+
     /**
      * R-24 整笔作废：商品被占用/下架/封禁时，作废包含该商品的全部进行中交换提议。
      *

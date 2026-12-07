@@ -108,4 +108,8 @@ public class UserServiceImpl implements UserService {
         Long id = ((AuthenticatedUser) auth.getPrincipal()).getUserId();
         return users.findById(id).orElseThrow(() -> new DomainException(ErrorCode.USER_NOT_FOUND));
     }
+
+    @Override public void lockForGovernance(Long userId) { users.lockForGovernance(userId); }
+    @Override public void setRestrictionForGovernance(Long userId,java.time.Instant until) { users.setRestrictionForGovernance(userId,until); }
+
 }
