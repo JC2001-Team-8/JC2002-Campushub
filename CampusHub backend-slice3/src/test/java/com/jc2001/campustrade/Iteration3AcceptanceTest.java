@@ -661,6 +661,35 @@ class Iteration3AcceptanceTest {
         assertEquals("AUTH_FORBIDDEN_TRADING_AS_ADMIN", codeOf(cart));
     }
 
+    @Test
+    @DisplayName("迭代二回归：商品幂等键冲突、版本冲突及重复上下架")
+    void iteration2ItemRegression() throws Exception {
+        String user = newUser("it2");
+        String key = "same-key-" + UUID.randomUUID();
+        Map<String, Object> firstBody = new HashMap<>();
+        firstBody.put("title", "幂等商品"); firstBody.put("description", "acceptance");
+        firstBody.put("categoryId", 1); firstBody.put("conditionId", 1); firstBody.put("tradeZoneId", 1);
+        firstBody.put("estimatedPrice", "30.00"); firstBody.put("imageUrls", List.of("/static/uploads/x.png"));
+        firstBody.put("swapPreference", "NOT_ACCEPTING");
+        JsonNode first = call(HttpMethod.POST, "/api/v1/items", firstBody, user, key);
+        assertEquals(201, statusOf(first));
+        Map<String, Object> changedBody = new HashMap<>(firstBody);
+        changedBody.put("title", "不同请求体");
+        assertEquals(409, statusOf(call(HttpMethod.POST, "/api/v1/items", changedBody, user, key)));
+
+        long itemId = first.path("data").path("id").asLong();
+        assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/off-shelf", null, user, null)));
+        assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/off-shelf", null, user, null)));
+        assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/relist", null, user, null)));
+        assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/relist", null, user, null)));
+
+        JsonNode current = call(HttpMethod.GET, "/api/v1/items/" + itemId, null, user, null);
+        int version = current.path("data").path("version").asInt();
+        Map<String, Object> update = Map.of("version", version, "title", "更新标题");
+        assertEquals(200, statusOf(call(HttpMethod.PUT, "/api/v1/items/" + itemId, update, user, null)));
+        assertEquals(409, statusOf(call(HttpMethod.PUT, "/api/v1/items/" + itemId, update, user, null)));
+    }
+
     // =================================================================
     // 辅助方法
     // =================================================================

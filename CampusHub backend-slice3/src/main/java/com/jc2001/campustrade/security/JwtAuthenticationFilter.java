@@ -134,7 +134,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String traceId = TraceIdFilter.currentTraceId(request);
         ErrorResponse body = ErrorResponse.of(errorCode, traceId);
         response.setStatus(errorCode.getHttpStatus().value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE + ";charset=UTF-8");
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setHeader(TraceIdFilter.TRACE_ID_HEADER, traceId);
         response.getWriter().write(objectMapper.writeValueAsString(body));

@@ -229,7 +229,7 @@ public class SecurityConfig {
         String traceId = com.jc2001.campustrade.common.TraceIdFilter.currentTraceId(request);
         ErrorResponse body = ErrorResponse.of(errorCode, message, null, traceId);
         response.setStatus(errorCode.getHttpStatus().value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE + ";charset=UTF-8");
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setHeader(com.jc2001.campustrade.common.TraceIdFilter.TRACE_ID_HEADER, traceId);
         response.getWriter().write(objectMapper.writeValueAsString(body));

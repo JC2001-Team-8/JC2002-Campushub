@@ -71,8 +71,8 @@ public class UserServiceImpl implements UserService {
             // Email delivery is explicitly not enabled in this iteration.
             body.setEmailEnabled(false);
         }
-        if (!users.updateNotificationSettings(user.getId(), body.getInAppEnabled())) {
-            throw new DomainException(ErrorCode.USER_NOT_FOUND);
+        if (!users.updateNotificationSettings(user.getId(), user.getVersion(), body.getInAppEnabled())) {
+            throw new DomainException(ErrorCode.CONFLICT);
         }
         return settings(users.findById(user.getId()).orElseThrow(() -> new DomainException(ErrorCode.USER_NOT_FOUND)));
     }
@@ -82,6 +82,10 @@ public class UserServiceImpl implements UserService {
         UserProfile profile = new UserProfile();
         profile.setId(user.getId()); profile.setNickname(user.getNickname()); profile.setAvatarUrl(user.getAvatarUrl());
         profile.setCreatedAt(user.getCreatedAt());
+        UserRepository.UserProfileStats stats = users.findPublicProfileStats(userId);
+        profile.setItemsInSaleCount(stats.getItemsInSaleCount());
+        profile.setRatingCount(stats.getRatingCount());
+        profile.setRatingAverage(stats.getRatingAverage() == null ? null : stats.getRatingAverage().toPlainString());
         return profile;
     }
 

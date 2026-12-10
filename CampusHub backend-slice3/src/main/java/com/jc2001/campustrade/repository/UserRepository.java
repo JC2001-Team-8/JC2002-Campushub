@@ -49,8 +49,22 @@ public class UserRepository {
                 passwordHash, id, version) == 1;
     }
 
-    public boolean updateNotificationSettings(Long id, Boolean inAppEnabled) {
-        return jdbc.update("UPDATE users SET in_app_enabled = ?, version = version + 1 WHERE id = ?", inAppEnabled, id) == 1;
+    public boolean updateNotificationSettings(Long id, Integer version, Boolean inAppEnabled) {
+        return jdbc.update("UPDATE users SET in_app_enabled = ?, version = version + 1 WHERE id = ? AND version = ?", inAppEnabled, id, version) == 1;
+    }
+
+    public UserProfileStats findPublicProfileStats(Long userId) {
+        return jdbc.queryForObject("SELECT (SELECT count(*) FROM items WHERE seller_id=? AND status='IN_SALE' AND deleted_at IS NULL) AS items_in_sale_count, (SELECT count(*) FROM reviews WHERE reviewee_id=?) AS rating_count, (SELECT avg(rating)::numeric(4,2) FROM reviews WHERE reviewee_id=?) AS rating_average", (rs, row) -> new UserProfileStats(rs.getLong("items_in_sale_count"), rs.getLong("rating_count"), rs.getBigDecimal("rating_average")), userId, userId, userId);
+    }
+
+    public static class UserProfileStats {
+        private final Long itemsInSaleCount;
+        private final Long ratingCount;
+        private final java.math.BigDecimal ratingAverage;
+        public UserProfileStats(Long itemsInSaleCount, Long ratingCount, java.math.BigDecimal ratingAverage) { this.itemsInSaleCount = itemsInSaleCount; this.ratingCount = ratingCount; this.ratingAverage = ratingAverage; }
+        public Long getItemsInSaleCount() { return itemsInSaleCount; }
+        public Long getRatingCount() { return ratingCount; }
+        public java.math.BigDecimal getRatingAverage() { return ratingAverage; }
     }
 
     public boolean bumpVersion(Long id, Integer version) {

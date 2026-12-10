@@ -71,6 +71,7 @@ public class ItemServiceImpl implements ItemService {
         if("RESTRICTED".equals(user.getStatus())) throw new DomainException(ErrorCode.USER_RESTRICTED_CANNOT_WRITE);
         if("ADMIN".equals(user.getRole())) throw new DomainException(ErrorCode.AUTH_FORBIDDEN_TRADING_AS_ADMIN);
         if(!users.findActiveZoneIds(Collections.singletonList(r.getTradeZoneId())).contains(r.getTradeZoneId())) throw new DomainException(ErrorCode.TRADE_ZONE_NOT_FOUND);
+        if(users.findTradeZones(userId).isEmpty()) throw new DomainException(ErrorCode.USER_TRADE_ZONE_REQUIRED);
         if(!users.findTradeZones(userId).stream().anyMatch(z->z.getId().equals(r.getTradeZoneId()))) throw new DomainException(ErrorCode.ITEM_TRADE_ZONE_NOT_SELECTED);
         if(r.getImageUrls()==null||r.getImageUrls().isEmpty()||r.getImageUrls().size()>9) throw new DomainException(ErrorCode.VALIDATION_ERROR);
         validateImageUrls(r.getImageUrls());
