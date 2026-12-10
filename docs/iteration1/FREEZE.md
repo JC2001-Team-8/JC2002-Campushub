@@ -1,5 +1,8 @@
 # 迭代一 交付冻结声明（FREEZE）
 
+> 迭代二补充：V5 通知设置字段 `users.in_app_enabled` 与 `users.email_enabled` 已记录在
+> [`design/schema.md`](./design/schema.md) §12.1。该迁移属于迭代二，不改变下方迭代一归档校验码。
+
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 迭代一 交付冻结声明 |
