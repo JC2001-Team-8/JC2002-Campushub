@@ -23,7 +23,7 @@ public class JsonCharsetAdvice implements ResponseBodyAdvice<Object> {
             ServerHttpResponse response) {
         if (contentType != null && MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
                 && contentType.getCharset() == null) {
-            response.getHeaders().setContentType(contentType.withCharset(StandardCharsets.UTF_8));
+            response.getHeaders().set("Content-Type", contentType.toString() + ";charset=" + StandardCharsets.UTF_8.name());
         }
         return body;
     }
