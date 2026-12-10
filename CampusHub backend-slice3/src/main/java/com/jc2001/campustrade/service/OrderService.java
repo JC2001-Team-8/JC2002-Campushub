@@ -93,4 +93,10 @@ public interface OrderService {
      */
     OrderDetail confirmOrderReceipt(Long orderId, String idempotencyKey);
 
+
+    boolean cancelForGovernance(Long orderId,Long actor,String reason);
+    void lockForReview(Long orderId);
+    void recordReviewStatus(Long orderId,String status);
+    boolean closeReviewWindow(Long orderId);
+
 }

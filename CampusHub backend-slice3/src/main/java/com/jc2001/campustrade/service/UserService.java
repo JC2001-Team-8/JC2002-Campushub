@@ -60,4 +60,9 @@ public interface UserService {
      */
     UserProfile getPublicProfile(Long userId);
 
+
+    // Governance may update only status/restricted_until/version (E-07).
+    void lockForGovernance(Long userId);
+    void setRestrictionForGovernance(Long userId,java.time.Instant until);
+
 }

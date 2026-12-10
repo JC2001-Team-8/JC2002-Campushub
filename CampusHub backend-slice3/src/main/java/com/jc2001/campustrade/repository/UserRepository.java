@@ -77,4 +77,12 @@ public class UserRepository {
         u.setInAppEnabled(rs.getBoolean("in_app_enabled")); u.setEmailEnabled(rs.getBoolean("email_enabled"));
         return u;
     }
+
+    public void lockForGovernance(Long id) {
+        if(jdbc.queryForList("SELECT id FROM users WHERE id=? FOR UPDATE",Long.class,id).isEmpty())throw new com.jc2001.campustrade.common.DomainException(com.jc2001.campustrade.common.ErrorCode.USER_NOT_FOUND);
+    }
+    public void setRestrictionForGovernance(Long id,java.time.Instant until) {
+        jdbc.update("UPDATE users SET status=?::user_status,restricted_until=?,version=version+1 WHERE id=? AND role<>'ADMIN'",until==null?"ACTIVE":"RESTRICTED",until==null?null:java.sql.Timestamp.from(until),id);
+    }
+
 }

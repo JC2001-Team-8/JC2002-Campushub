@@ -42,4 +42,10 @@ public interface ItemService {
 
     /** 切片 3B 依赖：交换完成后把占用态商品置为 SOLD（幂等）。 */
     void markSwapSold(Long itemId, Long actorId);
+
+    // Slice 4 governance gateway (E-03). Caller owns the transaction.
+    void lockForGovernance(Long itemId);
+    boolean banForGovernance(Long itemId,Long actor,String reason);
+    boolean restoreForGovernance(Long itemId,Long actor,String reason,String status);
+
 }

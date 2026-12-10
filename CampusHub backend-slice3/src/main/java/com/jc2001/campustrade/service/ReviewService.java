@@ -48,4 +48,6 @@ public interface ReviewService {
      */
     PageResult<Review> listMyReceivedReviews(Integer page, Integer size);
 
+    Review createSwapReview(Long id,String key,CreateReviewRequest body);
+    boolean closeSwapWindow(Long id);
 }

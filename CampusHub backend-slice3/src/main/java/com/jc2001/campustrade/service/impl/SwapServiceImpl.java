@@ -44,6 +44,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class SwapServiceImpl implements SwapService {
+    private final com.jc2001.campustrade.security.TradingAccess tradingAccess;
 
     private static final int MAX_BUNDLE_ITEMS = 5;
     private static final Duration PROPOSAL_TTL = Duration.ofHours(72);
@@ -64,13 +65,21 @@ public class SwapServiceImpl implements SwapService {
             + "JOIN users pu ON pu.id=p.proposer_id "
             + "JOIN users tu ON tu.id=p.target_id ";
 
+    private final com.jc2001.campustrade.service.governance.DomainEvents notifications;
     private final JdbcTemplate jdbc;
     private final ItemService items;
     private final IdempotencyService idempotency;
+    private final com.jc2001.campustrade.service.ReviewService reviews;
     private final BusinessEventPublisher events;
 
     public SwapServiceImpl(JdbcTemplate jdbc, ItemService items, IdempotencyService idempotency,
-                           BusinessEventPublisher events) {
+            BusinessEventPublisher events,
+            com.jc2001.campustrade.service.governance.DomainEvents notifications,
+            com.jc2001.campustrade.service.ReviewService reviews,
+            com.jc2001.campustrade.security.TradingAccess tradingAccess) {
+        this.notifications=notifications;
+        this.tradingAccess=tradingAccess;
+        this.reviews=reviews;
         this.jdbc = jdbc;
         this.items = items;
         this.idempotency = idempotency;
@@ -267,6 +276,9 @@ public class SwapServiceImpl implements SwapService {
             offerTotal = offerTotal.add((BigDecimal) it.get("estimated_price"));
         }
 
+        java.util.SortedSet<Long> lockIds=new java.util.TreeSet<>(targetIds);
+        for(Map<String,Object> row:bundleItems)lockIds.add(((Number)row.get("item_id")).longValue());
+        for(Long itemId:lockIds)items.lockForGovernance(itemId);
         Instant expiresAt = Instant.now().plus(PROPOSAL_TTL);
         Long proposalId = jdbc.queryForObject(
                 "INSERT INTO swap_proposals(proposal_no, proposer_id, target_id, proposer_bundle_id, trade_zone_id, status, "
@@ -296,6 +308,7 @@ public class SwapServiceImpl implements SwapService {
         events.publish(BusinessEventKey.SWAP_PROPOSAL_RECEIVED, Map.of(
                 "proposalId", proposalId, "proposerId", uid, "targetId", targetId,
                 "expiresAt", expiresAt));
+        notifications.swap("SWAP_PROPOSED",proposalId,uid);
         return proposalDetail(proposalId, uid);
     }
 
@@ -369,6 +382,7 @@ public class SwapServiceImpl implements SwapService {
         }
         events.publish(BusinessEventKey.SWAP_PROPOSAL_ACCEPTED, Map.of(
                 "proposalId", proposalId, "proposerId", p.get("proposer_id"), "targetId", uid));
+        notifications.swap("SWAP_ACCEPTED",proposalId,uid);
         return proposalDetail(proposalId, uid);
     }
 
@@ -404,6 +418,7 @@ public class SwapServiceImpl implements SwapService {
         releaseAll(proposalId, uid, "TARGET_REJECTED");
         events.publish(BusinessEventKey.SWAP_PROPOSAL_REJECTED, Map.of(
                 "proposalId", proposalId, "targetId", uid, "reason", "TARGET_REJECTED"));
+        notifications.swap("SWAP_REJECTED",proposalId,uid);
         return proposalDetail(proposalId, uid);
     }
 
@@ -415,6 +430,10 @@ public class SwapServiceImpl implements SwapService {
 
     private SwapProposalDetail counterOnce(Long uid, Long proposalId, CounterSwapProposalRequest body) {
         ensureNotRestricted(uid);
+        if(body!=null && body.getTargetBundleId()!=null){
+            List<Long> lockIds=jdbc.queryForList("SELECT item_id FROM swap_proposal_items WHERE swap_proposal_id=? UNION SELECT item_id FROM swap_bundle_items WHERE swap_bundle_id=? ORDER BY item_id",Long.class,proposalId,body.getTargetBundleId());
+            for(Long itemId:lockIds)items.lockForGovernance(itemId);
+        }
         Map<String, Object> p = proposalRow(proposalId);
         if (((Number) p.get("target_id")).longValue() != uid) throw new DomainException(ErrorCode.FORBIDDEN);
         if (((Number) p.get("counter_depth")).intValue() >= 1) throw new DomainException(ErrorCode.SWAP_COUNTER_NOT_ALLOWED);
@@ -508,6 +527,7 @@ public class SwapServiceImpl implements SwapService {
         }
         events.publish(BusinessEventKey.SWAP_PROPOSAL_COUNTERED, Map.of(
                 "proposalId", proposalId, "newProposalId", newId, "proposerId", uid));
+        notifications.swap("SWAP_COUNTERED",newId,uid);
         return proposalDetail(newId, uid);
     }
 
@@ -526,6 +546,7 @@ public class SwapServiceImpl implements SwapService {
         releaseAll(proposalId, uid, "PROPOSER_CANCELLED");
         events.publish(BusinessEventKey.SWAP_PROPOSAL_CANCELLED, Map.of(
                 "proposalId", proposalId, "proposerId", uid, "reason", "PROPOSER_CANCELLED"));
+        notifications.swap("SWAP_CANCELLED",proposalId,uid);
         return proposalDetail(proposalId, uid);
     }
 
@@ -595,6 +616,7 @@ public class SwapServiceImpl implements SwapService {
             int n = jdbc.update("UPDATE swap_proposals SET status='COMPLETED', completed_at=now(), "
                     + "version=version+1, updated_by=? WHERE id=? AND status='ACCEPTED'", uid, proposalId);
             if (n == 1) {
+                notifications.swap("SWAP_COMPLETED",proposalId,uid);
                 for (Long itemId : proposalItemIds(proposalId)) items.markSwapSold(itemId, uid);
                 completeBundle(now.get("proposer_bundle_id"), uid);
                 completeBundle(now.get("target_bundle_id"), uid);
@@ -605,40 +627,8 @@ public class SwapServiceImpl implements SwapService {
         return proposalDetail(proposalId, uid);
     }
 
-    @Override @Transactional public Review createSwapReview(Long proposalId, String idempotencyKey, CreateReviewRequest body) {
-        Long uid = currentUserId();
-        return idempotency.execute(uid, idempotencyKey, "createSwapReview", body, Review.class,
-                () -> createReviewOnce(uid, proposalId, body));
-    }
-
-    private Review createReviewOnce(Long uid, Long proposalId, CreateReviewRequest body) {
-        ensureNotRestricted(uid);
-        Map<String, Object> p = proposalRow(proposalId);
-        boolean party = ((Number) p.get("proposer_id")).longValue() == uid.longValue()
-                || ((Number) p.get("target_id")).longValue() == uid.longValue();
-        if (!party) throw new DomainException(ErrorCode.FORBIDDEN);
-        if (!"COMPLETED".equals(p.get("status"))) throw new DomainException(ErrorCode.REVIEW_TRANSACTION_NOT_COMPLETED);
-        Timestamp completed = (Timestamp) p.get("completed_at");
-        if (completed == null || completed.toInstant().plus(REVIEW_WINDOW).isBefore(Instant.now())) {
-            throw new DomainException(ErrorCode.REVIEW_WINDOW_CLOSED);
-        }
-        if (body == null || body.getRating() == null || body.getRating() < 1 || body.getRating() > 5) {
-            throw new DomainException(ErrorCode.REVIEW_RATING_OUT_OF_RANGE);
-        }
-        Integer existing = jdbc.queryForObject("SELECT count(*) FROM reviews WHERE swap_proposal_id=? AND reviewer_id=?",
-                Integer.class, proposalId, uid);
-        if (existing != null && existing > 0) throw new DomainException(ErrorCode.REVIEW_ALREADY_SUBMITTED);
-
-        boolean isProposer = ((Number) p.get("proposer_id")).longValue() == uid;
-        Long revieweeId = isProposer ? ((Number) p.get("target_id")).longValue() : ((Number) p.get("proposer_id")).longValue();
-        String role = isProposer ? "BUYER" : "SELLER";
-        Long reviewId = jdbc.queryForObject(
-                "INSERT INTO reviews(swap_proposal_id, reviewer_id, reviewee_id, reviewer_role, rating, content, created_by) "
-                + "VALUES (?,?,?,?::review_role,?,?,?) RETURNING id",
-                Long.class, proposalId, uid, revieweeId, role, body.getRating(), body.getContent(), uid);
-        events.publish(BusinessEventKey.SWAP_REVIEW_SUBMITTED, Map.of(
-                "proposalId", proposalId, "reviewId", reviewId, "reviewerId", uid, "revieweeId", revieweeId));
-        return reviewRow(reviewId);
+    @Override @Transactional public Review createSwapReview(Long proposalId,String key,CreateReviewRequest body) {
+        return reviews.createSwapReview(proposalId,key,body);
     }
 
     @Override @Transactional public int voidActiveProposalsForItem(Long itemId, Long actorId, SwapTerminationReason reason) {
@@ -667,9 +657,6 @@ public class SwapServiceImpl implements SwapService {
         return voided;
     }
 
-    // =================================================================
-    // 内部工具
-    // =================================================================
 
     private void ensureProposalNotExpired(Map<String, Object> p) {
         Timestamp expiresAt = (Timestamp) p.get("expires_at");
@@ -1037,16 +1024,7 @@ public class SwapServiceImpl implements SwapService {
         if (n == null || n == 0) throw new DomainException(ErrorCode.TRADE_ZONE_NOT_SELECTED);
     }
 
-    private void ensureNotRestricted(Long uid) {
-        Map<String, Object> user;
-        try {
-            user = jdbc.queryForMap("SELECT status::text status, role::text role FROM users WHERE id=?", uid);
-        } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
-            throw new DomainException(ErrorCode.USER_NOT_FOUND);
-        }
-        if ("RESTRICTED".equals(user.get("status"))) throw new DomainException(ErrorCode.USER_RESTRICTED_CANNOT_WRITE);
-        if ("ADMIN".equals(user.get("role"))) throw new DomainException(ErrorCode.AUTH_FORBIDDEN_TRADING_AS_ADMIN);
-    }
+    private void ensureNotRestricted(Long uid) {tradingAccess.requireWritable(uid);}
 
     private List<Long> distinct(List<Long> ids) {
         return new ArrayList<>(new LinkedHashSet<>(ids));
@@ -1071,4 +1049,19 @@ public class SwapServiceImpl implements SwapService {
         if (value instanceof Timestamp) return ((Timestamp) value).toInstant();
         return null;
     }
+
+    @Override public boolean voidForGovernance(Long proposalId,Long actor,String reason) {
+        int n=jdbc.update("UPDATE swap_proposals SET status='CANCELLED',termination_reason='VOID_ITEM_BANNED',version=version+1,updated_by=? WHERE id=? AND status IN ('PENDING','ACCEPTED')",actor,proposalId);
+        if(n==0)return false;
+        releaseAll(proposalId,actor,"VOID_ITEM_BANNED");
+        jdbc.update("UPDATE swap_codes SET status='EXPIRED',version=version+1 WHERE swap_proposal_id=? AND status='ISSUED'",proposalId);
+        Map<String,Object> p=proposalRow(proposalId);
+        for(String column:Arrays.asList("proposer_bundle_id","target_bundle_id"))if(p.get(column)!=null){
+            Object bundle=p.get(column);
+            jdbc.update("UPDATE swap_bundles SET status='RELEASED',released_at=now(),version=version+1,updated_by=? WHERE id=? AND status NOT IN ('COMPLETED','RELEASED')",actor,bundle);
+            jdbc.update("UPDATE swap_bundle_items SET item_status='RELEASED',released_at=now(),release_reason='VOID_ITEM_BANNED',updated_by=? WHERE swap_bundle_id=? AND item_status='ACTIVE'",actor,bundle);
+        }
+        notifications.swap("SWAP_VOIDED",proposalId,actor);return true;
+    }
+
 }
