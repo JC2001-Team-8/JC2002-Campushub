@@ -458,12 +458,13 @@ class Iteration3AcceptanceTest {
         assertEquals(409, statusOf(call(HttpMethod.POST, "/api/v1/items", changedBody, user, key)));
 
         long itemId = first.path("data").path("id").asLong();
-        int version = first.path("data").path("version").asInt();
         assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/off-shelf", null, user, null)));
         assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/off-shelf", null, user, null)));
         assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/relist", null, user, null)));
         assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/items/" + itemId + "/relist", null, user, null)));
 
+        JsonNode current = call(HttpMethod.GET, "/api/v1/items/" + itemId, null, user, null);
+        int version = current.path("data").path("version").asInt();
         Map<String, Object> update = Map.of("version", version, "title", "更新标题");
         assertEquals(200, statusOf(call(HttpMethod.PUT, "/api/v1/items/" + itemId, update, user, null)));
         assertEquals(409, statusOf(call(HttpMethod.PUT, "/api/v1/items/" + itemId, update, user, null)));
