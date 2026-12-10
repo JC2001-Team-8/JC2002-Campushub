@@ -37,7 +37,7 @@ import javax.validation.Valid;
  *
  * <p><b>本类为接口骨架</b>：方法与已冻结契约的 operationId 一一对应，
  * 路径 / HTTP 方法 / 请求与响应类型 / 权限 / 幂等要求均与契约一致；
- * <b>尚未实现业务逻辑</b>（统一抛 UnsupportedOperationException）。
+ * <b>业务逻辑已由对应 Service 实现</b>。
  *
  * <p>权限依据：{@code docs/iteration1/design/api-permission-mapping.md}
  * <p>幂等依据：{@code docs/iteration1/design/idempotency-and-concurrency.md}
@@ -59,7 +59,7 @@ public class ItemController {
      * <p>权限: GUEST
      * <p><b>[PUBLIC]</b> 无需认证
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "商品列表 / 分类浏览 / 搜索（FR-201 前置浏览、PF-01）", operationId = "listItems", description = "**访客可用**（无需登录）。仅返回状态为 `IN_SALE` 的商品； `RESERVED` / `SWAPPING` / `SOLD` / `OFF_SHELF` / `BANNED` 默认不出现在列表中。  支持的筛选（**迭代一固定、可解释，不做推荐算法** OOS-09）： `categoryId`、`conditionId`、`tradeZoneId`、`keyword`、`minPrice`、`maxPrice`、`swapPreference`、`sellerId`。  **明确不支持**：距离筛选、附近排序、个性化推荐、地理坐标参数（GEO-04 / OOS-06 / OOS-09）。 传入未知排序字段返回 `400 COMMON_INVALID_SORT_FIELD`。")
     @SecurityRequirements
@@ -90,7 +90,7 @@ public class ItemController {
      * <p>幂等: required
      * <p>被处罚用户禁止调用（E-03 → 403 USER_RESTRICTED_CANNOT_WRITE）
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "发布商品（FR-201）", operationId = "createItem", description = "发布商品，状态直接置为 `IN_SALE`（假设 A-14：**不使用草稿态**，可传 `DRAFT` 但默认不启用）。  前置条件（不满足返回 403/422）： - 已登录、**未被处罚**（被处罚返回 `403 USER_RESTRICTED_CANNOT_WRITE`）； - **已勾选至少 1 个常用交易区域**，且 `tradeZoneId` ∈ 已勾选区域（否则 `422 TRADE_ZONE_NOT_SELECTED`）； - 至少 1 张图片，最多 9 张（`VALIDATION_INVALID_PARAMETER`）。  **幂等**：必须携带 `Idempotency-Key`（R-17）。同键重复提交只创建一件商品（IDEM-A）。")
     @SecurityRequirement(name = "bearerAuth")
@@ -110,7 +110,7 @@ public class ItemController {
      * <p>operationId: <code>listMyItems</code>
      * <p>权限: USER
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "我的物品（FR-202 前置、PF-08）", operationId = "listMyItems", description = "返回当前用户发布的商品，**按状态分组可选**（在售/已预订/交换中/已售出/已下架/违规下架）。 **必须本人**（等价于 `sellerId=当前用户`）。  - 占用态商品在响应中带有 `status` 与（若被订单/交换占用）占用来源提示；   **占用态禁止编辑关键字段**（R-11），前端据此禁用编辑入口。 - `BANNED`（违规下架）商品**不提供重新上架入口**（I-16：仅管理员可恢复）。")
     @SecurityRequirement(name = "bearerAuth")
@@ -133,7 +133,7 @@ public class ItemController {
      * <p>权限: GUEST
      * <p><b>[PUBLIC]</b> 无需认证
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "商品详情（FR-210、PF-02）", operationId = "getItemDetail", description = "**访客可用**。返回图片、成色、估价、所在区域、卖家交换状态（FR-210）。  - `estimatedPrice` 附带固定免责声明「用户自填估价，仅供参考，非平台定价」（R-13）。 - `swapDisplayStatus` 为展示用文案（可交换 / 暂不交换 / 交换中 / 已交换）。 - 已删除商品返回 `404 ITEM_NOT_FOUND`。 - **不返回卖家联系方式**（无该字段，OOS-08 不做聊天）。")
     @SecurityRequirements
@@ -153,7 +153,7 @@ public class ItemController {
      * <p>状态转换: 'IN_SALE→IN_SALE / OFF_SHELF→OFF_SHELF（I-03/I-04）'
      * <p>被处罚用户禁止调用（E-03 → 403 USER_RESTRICTED_CANNOT_WRITE）
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "编辑商品（FR-202）", operationId = "updateItem", description = "**仅本人**（非本人返回 `403 AUTH_NOT_RESOURCE_OWNER`，**刻意不返回 404**，E-02）。  状态限制（R-11 / 商品状态机 I-03/I-04）： - `IN_SALE` / `OFF_SHELF`：可编辑； - **`RESERVED` / `SWAPPING`（占用态）：禁止修改**标题、估价、分类、成色、交易区域，   请求中包含这些字段返回 `409 ITEM_LOCKED_BY_OCCUPATION`；描述与图片仍可改； - `SOLD` / `BANNED`：终态，任何编辑返回 `409 ITEM_STATUS_NOT_EDITABLE`。  **并发**：请求体 `version` 必填，服务端执行条件更新（R-18）；版本不匹配返回 `409 COMMON_VERSION_CONFLICT`。")
     @SecurityRequirement(name = "bearerAuth")
@@ -175,7 +175,7 @@ public class ItemController {
      * <p>权限: USER
      * <p>状态转换: 'IN_SALE → OFF_SHELF（I-05）'
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "下架商品（FR-203）", operationId = "takeItemOffShelf", description = "**仅本人**。`IN_SALE` → `OFF_SHELF`（I-05）。**幂等**：重复下架返回成功态（IDEM-A）。  - 存在**进行中占用**时不可下架（需先终结交易），返回 `409 ITEM_LOCKED_BY_OCCUPATION`。 - **卖家主动下架 != 违规下架**：主动下架后可用 `POST /items/{itemId}/relist` 恢复（I-06）。 - `BANNED`（违规下架）不可通过本接口改变。")
     @SecurityRequirement(name = "bearerAuth")
@@ -198,7 +198,7 @@ public class ItemController {
      * <p>状态转换: 'OFF_SHELF → IN_SALE（I-06）'
      * <p>被处罚用户禁止调用（E-03 → 403 USER_RESTRICTED_CANNOT_WRITE）
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "重新上架（FR-204）", operationId = "relistItem", description = "**仅本人**。`OFF_SHELF` → `IN_SALE`（I-06）。**幂等**：重复上架返回成功态。  - 商品若**已被占用**或存在冲突，返回 `409 ITEM_LOCKED_BY_OCCUPATION`（FR-204：已被占用则不可上架）。 - **`BANNED`（违规下架）不可自行上架**：返回 `409 ITEM_BANNED_CANNOT_RELIST`，   仅管理员可通过 `POST /admin/items/{itemId}/restore` 恢复（I-16）。 - **被处罚用户禁止重新上架**（交易写入），返回 `403 USER_RESTRICTED_CANNOT_WRITE`。")
     @SecurityRequirement(name = "bearerAuth")
@@ -221,7 +221,7 @@ public class ItemController {
      * <p>状态转换: '不改商品 status，仅改 swap_preference（R-20）'
      * <p>被处罚用户禁止调用（E-03 → 403 USER_RESTRICTED_CANNOT_WRITE）
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "设置商品交换意愿（FR-401 / R-20）", operationId = "updateItemSwapPreference", description = "**仅本人**。设置该商品「接受交换 / 不接受交换」。  - **占用态（`RESERVED`/`SWAPPING`）与终态（`SOLD`/`BANNED`）不可改为 `ACCEPTING`**，   返回 `409 ITEM_STATUS_NOT_SWAPPABLE`。 - **被处罚用户禁止**（交易写入）。 - 幂等：重复设置同一值结果一致（IDEM-A）。")
     @SecurityRequirement(name = "bearerAuth")
@@ -242,7 +242,7 @@ public class ItemController {
      * <p>operationId: <code>getItemOccupation</code>
      * <p>权限: USER, ADMIN
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "查看商品当前占用情况（permission-matrix 3.11）", operationId = "getItemOccupation", description = "查看商品是否被占用、被谁占用（订单或交换）。**卖家本人或管理员**可查看； 买家仅能通过自己的订单详情看到自己的占用。  - 占用是**互斥**的：同一商品同时最多一个进行中占用（C-01 / R-23），   因此 `occupation` 要么为 `null` 要么为单个对象。 - 非本人且非管理员返回 `403 AUTH_NOT_RESOURCE_OWNER`。")
     @SecurityRequirement(name = "bearerAuth")
@@ -260,7 +260,7 @@ public class ItemController {
      * <p>operationId: <code>uploadImage</code>
      * <p>权限: USER, ADMIN, RESTRICTED
      *
-     * <p>TODO 下一步：实现业务逻辑（当前抛 UnsupportedOperationException）
+     * <p>业务逻辑由对应 Service 实现
      */
     @Operation(summary = "上传图片（FR-205 图片能力）", operationId = "uploadImage", description = "上传商品图片或头像，返回可访问 URL。**需登录**（被处罚用户**允许**上传，用于举报举证等场景后由管理员处理； 实际用于发布商品时会被发布接口拦截）。  限制（假设 A-05）： - 格式：JPG / PNG / WebP； - 单张大小 ≤ **5MB**； - 商品图每商品 1–9 张、头像 1 张（在关联时校验数量）。  存储：**服务端本地目录**，通过统一静态路径访问（OOS-18 不使用对象存储/CDN）。 超限返回 `422 FILE_TOO_LARGE` / `422 FILE_TYPE_NOT_ALLOWED`。")
     @SecurityRequirement(name = "bearerAuth")
