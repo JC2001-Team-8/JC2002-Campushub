@@ -1,0 +1,10 @@
+target/
+*.zip
+*.jar
+.idea/
+.vscode/
+.DS_Store
+data/
+
+
+.slice4-verification/

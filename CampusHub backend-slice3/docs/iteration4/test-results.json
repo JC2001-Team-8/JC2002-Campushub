@@ -1,0 +1,286 @@
+{
+  "verifiedAt": "2026-12-07T23:14:39.411166+08:00",
+  "baseCommit": "255194cc99b03c8ed5f8641e2c32a81bf2cffe1e",
+  "command": "docker compose --ansi never -p campushub-slice4-check -f compose.slice4-test.yml up --force-recreate --abort-on-container-exit --exit-code-from tests",
+  "containerExitCode": 0,
+  "exitCodeSource": "user-provided terminal output: BUILD SUCCESS, tests exited 0, finished 2026-12-07T15:09:09Z",
+  "reportSource": "actual local target/surefire-reports/TEST-*.xml",
+  "environment": {
+    "java": "11",
+    "springBoot": "2.7.18",
+    "database": "PostgreSQL 15"
+  },
+  "totals": {
+    "tests": 54,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "suites": [
+    {
+      "name": "com.jc2001.campustrade.Iteration2Slice1AcceptanceTest",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 27.063,
+      "testCases": [
+        {
+          "name": "tradeZoneRules",
+          "seconds": 2.129
+        },
+        {
+          "name": "passwordStrength",
+          "seconds": 0.023
+        },
+        {
+          "name": "usernameCaseInsensitiveUnique",
+          "seconds": 0.227
+        },
+        {
+          "name": "refreshTokenNotImplemented",
+          "seconds": 0.008
+        },
+        {
+          "name": "dictionariesEnabledAndSorted",
+          "seconds": 0.044
+        },
+        {
+          "name": "usernamePattern",
+          "seconds": 0.008
+        },
+        {
+          "name": "profileValidation",
+          "seconds": 0.197
+        },
+        {
+          "name": "authGuardsAndPassword",
+          "seconds": 0.351
+        },
+        {
+          "name": "registerLoginMeLogout",
+          "seconds": 0.139
+        }
+      ]
+    },
+    {
+      "name": "com.jc2001.campustrade.Iteration2Slice2AcceptanceTest",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 2.42,
+      "testCases": [
+        {
+          "name": "ownershipAndMyItemsGuard",
+          "seconds": 0.384
+        },
+        {
+          "name": "invalidSortAndOccupationAccess",
+          "seconds": 0.31
+        },
+        {
+          "name": "concurrentEditOnlyOneWins",
+          "seconds": 0.172
+        },
+        {
+          "name": "createItemIdempotent",
+          "seconds": 0.174
+        },
+        {
+          "name": "occupationLocksEdits",
+          "seconds": 0.395
+        },
+        {
+          "name": "terminalStateNotEditable",
+          "seconds": 0.162
+        },
+        {
+          "name": "publishSearchShelfFlow",
+          "seconds": 0.21
+        },
+        {
+          "name": "updateKeepsDescriptionAndValidatesZone",
+          "seconds": 0.175
+        },
+        {
+          "name": "uploadImageRules",
+          "seconds": 0.284
+        },
+        {
+          "name": "adminCannotCreateItem",
+          "seconds": 0.129
+        }
+      ]
+    },
+    {
+      "name": "com.jc2001.campustrade.Iteration3AcceptanceTest",
+      "tests": 17,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 18.06,
+      "testCases": [
+        {
+          "name": "timeoutReleaseTask",
+          "seconds": 0.44
+        },
+        {
+          "name": "authAndValidation",
+          "seconds": 0.285
+        },
+        {
+          "name": "cancelOrderReleasesOccupation",
+          "seconds": 0.419
+        },
+        {
+          "name": "swapExpireTask",
+          "seconds": 0.364
+        },
+        {
+          "name": "swapRejectReleasesOccupation",
+          "seconds": 0.342
+        },
+        {
+          "name": "requiredIdempotencyCoverage",
+          "seconds": 1.208
+        },
+        {
+          "name": "expiredProposalCannotBeAccepted",
+          "seconds": 0.345
+        },
+        {
+          "name": "swapProposalTradeZoneMismatch",
+          "seconds": 0.328
+        },
+        {
+          "name": "orderTradeZoneMismatch",
+          "seconds": 0.316
+        },
+        {
+          "name": "expiredPaymentReleasesImmediately",
+          "seconds": 0.347
+        },
+        {
+          "name": "voidProposalReleasesAllOccupations",
+          "seconds": 0.345
+        },
+        {
+          "name": "swapCounterOnlyOnce",
+          "seconds": 0.416
+        },
+        {
+          "name": "swapFlowEndToEnd",
+          "seconds": 0.611
+        },
+        {
+          "name": "concurrentSubmitOnlyOneWins",
+          "seconds": 0.834
+        },
+        {
+          "name": "swapBundleRules",
+          "seconds": 0.47
+        },
+        {
+          "name": "adminCannotTrade",
+          "seconds": 0.262
+        },
+        {
+          "name": "purchaseFlowEndToEnd",
+          "seconds": 0.608
+        }
+      ]
+    },
+    {
+      "name": "com.jc2001.campustrade.Iteration4AcceptanceTest",
+      "tests": 18,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 8.467,
+      "testCases": [
+        {
+          "name": "notificationPreferencesForceGovernanceAndReadScopeIsPrivate",
+          "seconds": 0.609
+        },
+        {
+          "name": "swapReviewWindowClosureRetainsCompletedStatusAndCreatesNoRating",
+          "seconds": 0.438
+        },
+        {
+          "name": "restrictedUsersCanFinishExistingOrdersButCannotReview",
+          "seconds": 0.594
+        },
+        {
+          "name": "restorationRejectsAnActiveOccupationAndRollsBack",
+          "seconds": 0.48
+        },
+        {
+          "name": "reportsDeduplicateHideReporterAndRemainAvailableWhileRestricted",
+          "seconds": 0.759
+        },
+        {
+          "name": "rejectedAppealKeepsRestrictionAndExpiryClosesPendingAppeal",
+          "seconds": 0.517
+        },
+        {
+          "name": "takedownCancelsPaidMultiItemOrderAndReleasesEveryOccupation",
+          "seconds": 0.532
+        },
+        {
+          "name": "reviewVisibilityCannotBeBypassedThroughReceivedReviews",
+          "seconds": 0.608
+        },
+        {
+          "name": "approvedAppealPreservesHistoryAndAuditsLongNote",
+          "seconds": 0.54
+        },
+        {
+          "name": "banIs72HoursReplayAndPathBound",
+          "seconds": 0.481
+        },
+        {
+          "name": "twoConcurrentBansCreateOnePenalty",
+          "seconds": 0.305
+        },
+        {
+          "name": "acceptedSwapTakedownVoidsWholeProposalAndRetainsCodeHistory",
+          "seconds": 0.488
+        },
+        {
+          "name": "rolledBackBusinessEventIsNotDeliveredAndCommittedReplayDeduplicates",
+          "seconds": 0.15
+        },
+        {
+          "name": "administratorQueriesPaginateFilterAndIncludeInactiveDictionaries",
+          "seconds": 0.517
+        },
+        {
+          "name": "windowClosureIsIdempotentAndNeverChangesTransactionStatus",
+          "seconds": 0.377
+        },
+        {
+          "name": "reverseCartOrderDoesNotDeadlockOrPartiallyReserve",
+          "seconds": 0.479
+        },
+        {
+          "name": "allAdministratorRoutesRejectOrdinaryUsers",
+          "seconds": 0.287
+        },
+        {
+          "name": "manualUnbanAndExpiryRaceHasOneTerminalTransition",
+          "seconds": 0.283
+        }
+      ]
+    }
+  ],
+  "artifact": {
+    "name": "campus-trade.jar",
+    "bytes": 50627367,
+    "sha256": "99645f396e64cdf715a1f1101788a6c6c296a631f1783cf742ad529717690b04"
+  },
+  "sourceFingerprint": {
+    "algorithm": "SHA256(path + NUL + raw bytes + NUL), sorted src files then pom.xml",
+    "sha256": "01b5ed546c33f02cf60ce50ef30c36fa13d7bdb3130e935e9771c01889d88c6c"
+  }
+}
