@@ -1,5 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
+import { MyReports, MyStanding, NotificationCenter, OrderReviews, ReceivedReviews, PageNav, RequestState, formatCny, useRemote } from "./backendViews";
+
+const AccountBackend = lazy(() => import("./AccountBackend").then(({ AccountBackend }) => ({ default: AccountBackend })));
+const BackendOrders = lazy(() => import("./AccountBackend").then(({ BackendOrders }) => ({ default: BackendOrders })));
+const OccupationDetails = lazy(() => import("./AccountBackend").then(({ OccupationDetails }) => ({ default: OccupationDetails })));
+const PublicSeller = lazy(() => import("./AccountBackend").then(({ PublicSeller }) => ({ default: PublicSeller })));
+const AdminBackend = lazy(() => import("./AdminBackend").then(({ AdminBackend }) => ({ default: AdminBackend })));
 
 type IconName =
   | "arrow"
@@ -34,7 +41,9 @@ type Product = {
   quantity: number;
   createdAt?: number;
   ownerId?: string;
+  sellerId?: number;
   status?: "Active" | "Delisted" | "Removed";
+  apiStatus?: api.ItemStatus;
   tradeZoneId?: number;
   version?: number;
   seller: {
@@ -60,6 +69,10 @@ type ExchangePreferences = {
 
 type User = {
   id?: number;
+  role?: api.CurrentUser["role"];
+  avatarUrl?: string | null;
+  restrictedUntil?: string | null;
+  status?: api.CurrentUser["status"];
   username: string;
   email: string;
   nickname: string;
@@ -69,7 +82,7 @@ type User = {
   exchangePreferences: ExchangePreferences;
 };
 
-type AppView = "marketplace" | "login" | "register" | "profile" | "listing-form" | "my-listings" | "cart" | "checkout" | "orders" | "order-details" | "exchange-proposal" | "exchanges" | "exchange-details" | "counteroffer" | "packages" | "seller-profile" | "reviews" | "review-form" | "admin" | "my-appeals";
+type AppView = "marketplace" | "login" | "register" | "profile" | "listing-form" | "my-listings" | "cart" | "checkout" | "orders" | "order-details" | "exchange-proposal" | "exchanges" | "exchange-details" | "counteroffer" | "packages" | "seller-profile" | "reviews" | "review-form" | "admin" | "my-appeals" | "notifications" | "my-reports";
 type PendingAction = { type: "cart" | "exchange"; productId: number } | { type: "sell" | "checkout" | "view-cart" | "exchanges" | "packages" };
 
 type ReviewTarget = { transactionType: "order" | "exchange"; transactionId: string; counterpartyId: string; counterpartyName: string };
@@ -96,6 +109,8 @@ const VIEW_HASH_SEGMENTS: Partial<Record<AppView, string>> = {
   exchanges: "exchanges",
   packages: "packages",
   reviews: "reviews",
+  notifications: "notifications",
+  "my-reports": "reports",
   "my-appeals": "appeals",
 };
 
@@ -174,6 +189,8 @@ const parseNavigationHash = (hash: string): Partial<NavigationSnapshot> => {
     exchanges: "exchanges",
     packages: "packages",
     reviews: "reviews",
+    notifications: "notifications",
+    reports: "my-reports",
     appeals: "my-appeals",
   };
   return { view: viewBySegment[head] ?? "marketplace" };
@@ -550,6 +567,11 @@ type ExchangeProposal = {
   confirmedBy: string[];
   failureReason?: string;
   codeStatus?: api.SwapCodeStatus;
+  codeExpiresAt?: number;
+  canAccept?: boolean;
+  canReject?: boolean;
+  canCounter?: boolean;
+  canCancel?: boolean;
 };
 type ExchangeNotification = { id: string; userId: string; message: string; proposalId?: string; createdAt: number; read: boolean };
 
@@ -956,6 +978,10 @@ const makeZoneLabel = (zones: api.TradeZone[]): ZoneLabelResolver => {
 
 const apiUserToUi = (me: api.CurrentUser): User => ({
   id: me.id,
+  role: me.role,
+  avatarUrl: me.avatarUrl,
+  status: me.status,
+  restrictedUntil: me.restrictedUntil,
   username: me.username,
   email: me.email ?? "",
   nickname: me.nickname,
@@ -993,8 +1019,10 @@ const apiItemToProduct = (item: api.ItemSummary, currentUser: User | null, zoneL
   alt: item.title,
   description: "",
   quantity: item.status === "IN_SALE" ? 1 : 0,
+  sellerId: item.sellerId,
   ownerId: currentUser?.id === item.sellerId ? currentUser.username : `seller-${item.sellerId}`,
   status: apiItemStatusToUi(item.status),
+  apiStatus: item.status,
   tradeZoneId: item.tradeZoneId,
   seller: {
     name: item.sellerNickname,
@@ -1170,6 +1198,11 @@ const apiProposalToUi = (detail: api.SwapProposalDetail, currentUser: User, zone
     completedAt: detail.completedAt ? Date.parse(detail.completedAt) : undefined,
     code: detail.swapCode?.code,
     codeStatus: detail.swapCode?.status,
+    codeExpiresAt: detail.swapCode?.expiresAt ? Date.parse(detail.swapCode.expiresAt) : undefined,
+    canAccept: detail.canAccept,
+    canReject: detail.canReject,
+    canCounter: detail.canCounter,
+    canCancel: detail.canCancel,
     confirmedBy: [
       detail.proposerConfirmedAt ? proposerId : null,
       detail.targetConfirmedAt ? targetId : null,
@@ -1184,7 +1217,7 @@ const apiErrorText = (error: unknown, fallback: string) => {
   if (error instanceof DOMException && error.name === "AbortError") {
     return `${fallback}：请求超时，后端未响应。`;
   }
-  return `${fallback}：无法连接后端，已保留本地演示数据。`;
+  return `${fallback}：无法连接后端。`;
 };
 
 function AuthShell({ eyebrow, title, description, children }: { eyebrow: string; title: string; description: string; children: React.ReactNode }) {
@@ -1219,7 +1252,7 @@ function LoginPage({
   onDemoLogin,
   backendMode = false,
 }: {
-  onLogin: (identifier: string, password: string) => Promise<boolean>;
+  onLogin: (identifier: string, password: string) => Promise<string | null>;
   onRegister: () => void;
   onDemoLogin: (username: string) => void;
   backendMode?: boolean;
@@ -1232,19 +1265,13 @@ function LoginPage({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!identifier.trim() || !password) {
-      setError("Enter both your email or username and password.");
+      setError(backendMode ? "Enter your username and password." : "Enter both your email or username and password.");
       return;
     }
     setSubmitting(true);
     setError("");
     try {
-      if (!(await onLogin(identifier.trim(), password))) {
-        setError(
-          backendMode
-            ? "后端登录失败。请使用通过本页注册的账号；V3 种子用户的密码是占位哈希，无法登录。"
-            : "Those credentials do not match our demo account. Check the details below and try again.",
-        );
-      }
+      setError((await onLogin(identifier.trim(), password)) ?? "");
     } finally {
       setSubmitting(false);
     }
@@ -1255,12 +1282,12 @@ function LoginPage({
       <section className="rounded-[22px] border border-[#e1e7ef] bg-white p-8 shadow-[0_10px_36px_rgba(27,47,81,.07)]">
         <p className="text-[11px] font-bold uppercase tracking-[0.13em] text-[#175cd3]">Account access</p>
         <h2 className="mt-2 text-[27px] font-bold tracking-[-0.6px] text-[#17233a]">Log in to CampusHub</h2>
-        <p className="mt-2 text-[13px] text-[#778397]">{backendMode ? "后端切片三已连接：请使用本页注册的账号登录。" : "Use the demo account to explore the authenticated experience."}</p>
+        <p className="mt-2 text-[13px] text-[#778397]">{backendMode ? "Sign in with your CampusHub username." : "Use the demo account to explore the authenticated experience."}</p>
 
         {backendMode ? (
           <div className="mt-6 rounded-xl border border-[#bfe6d3] bg-[#f1fbf6] p-4">
             <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.08em] text-[#19734f]"><Icon name="check" size={15} /> Backend mode</div>
-            <p className="mt-2 text-[11px] leading-5 text-[#4f7f69]">已连接后端切片一/二/三。V3 种子账号的密码是占位哈希，请先注册一个新账号，再登录联调购物车、订单与交换。</p>
+            <p className="mt-2 text-[11px] leading-5 text-[#4f7f69]">Your account, listings, and activity are stored on the CampusHub server.</p>
           </div>
         ) : (<>
         <div className="mt-6 rounded-xl border border-[#cfe0fa] bg-[#f2f7ff] p-4">
@@ -1284,8 +1311,8 @@ function LoginPage({
 
         <form onSubmit={submit} className="mt-6 space-y-4" noValidate>
           <label className="block text-[12px] font-semibold text-[#33445d]">
-            Email or username
-            <input value={identifier} onChange={(event) => { setIdentifier(event.target.value); setError(""); }} autoComplete="username" className="mt-2 h-11 w-full rounded-xl border border-[#dce3ec] bg-[#fbfcfe] px-3.5 text-[13px] font-normal outline-none transition focus:border-[#175cd3] focus:bg-white focus:ring-4 focus:ring-[#175cd3]/10" placeholder="alex@campushub.edu" />
+            {backendMode ? "Username" : "Email or username"}
+            <input value={identifier} onChange={(event) => { setIdentifier(event.target.value); setError(""); }} autoComplete="username" className="mt-2 h-11 w-full rounded-xl border border-[#dce3ec] bg-[#fbfcfe] px-3.5 text-[13px] font-normal outline-none transition focus:border-[#175cd3] focus:bg-white focus:ring-4 focus:ring-[#175cd3]/10" placeholder={backendMode ? "Enter your username" : "alex@campushub.edu"} />
           </label>
           <label className="block text-[12px] font-semibold text-[#33445d]">
             Password
@@ -1576,13 +1603,16 @@ function ProfilePage({ user, onSave, onBack }: { user: User; onSave: (user: User
 
 function ListingFormPage({
   product,
+  backendMode,
   onSubmit,
   onCancel,
 }: {
   product?: Product;
+  backendMode: boolean;
   onSubmit: (draft: ListingDraft) => void;
   onCancel: () => void;
 }) {
+  const occupied = product?.apiStatus === "RESERVED" || product?.apiStatus === "SWAPPING";
   const [draft, setDraft] = useState<ListingDraft>({
     title: product?.title ?? "",
     description: product?.description ?? "",
@@ -1642,7 +1672,7 @@ function ListingFormPage({
     if (!draft.title.trim()) nextErrors.title = "Product title is required.";
     if (!draft.description.trim()) nextErrors.description = "Product description is required.";
     if (!draft.price || Number(draft.price) <= 0) nextErrors.price = "Enter a selling price greater than 0.";
-    if (!draft.quantity || !Number.isInteger(Number(draft.quantity)) || Number(draft.quantity) < 1) nextErrors.quantity = "Available quantity must be at least 1.";
+    if (!backendMode && (!draft.quantity || !Number.isInteger(Number(draft.quantity)) || Number(draft.quantity) < 1)) nextErrors.quantity = "Available quantity must be at least 1.";
     if (!draft.photos.length) nextErrors.photos = "Add at least one product photo.";
     setErrors(nextErrors);
     if (!Object.keys(nextErrors).length) onSubmit(draft);
@@ -1659,7 +1689,8 @@ function ListingFormPage({
           <h1 className="mt-2 text-[30px] font-bold tracking-[-0.8px] text-[#17233a]">{product ? "Edit listing" : "Create a new listing"}</h1>
           <p className="mt-2 text-[13px] text-[#788598]">{product ? "Update the details students see in the marketplace." : "Share the details students need to buy or exchange your item."}</p>
         </div>
-        <div className="rounded-xl border border-[#dbe6f6] bg-[#f3f7fd] px-4 py-3 text-[11px] leading-5 text-[#59708f]"><span className="font-bold text-[#315078]">Prototype listing</span><br />Published to this browser only</div>
+        {!backendMode && <div className="rounded-xl border border-[#dbe6f6] bg-[#f3f7fd] px-4 py-3 text-[11px] leading-5 text-[#59708f]"><span className="font-bold text-[#315078]">Prototype listing</span><br />Published to this browser only</div>}
+        {occupied && <p className="text-sm text-[#59708f]">This item is occupied. You can still edit its description and photos.</p>}
       </div>
 
       <form onSubmit={submit} noValidate className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -1671,7 +1702,7 @@ function ListingFormPage({
           <div className="space-y-5">
             <label className="block text-[12px] font-semibold text-[#34455d]">
               Product title <span className="text-[#d14350]">*</span>
-              <input value={draft.title} onChange={(event) => update("title", event.target.value)} maxLength={80} className={fieldClass(Boolean(errors.title))} placeholder="e.g. Introduction to Psychology, 12th Edition" aria-invalid={Boolean(errors.title)} />
+              <input value={draft.title} disabled={occupied} onChange={(event) => update("title", event.target.value)} maxLength={80} className={fieldClass(Boolean(errors.title))} placeholder="e.g. Introduction to Psychology, 12th Edition" aria-invalid={Boolean(errors.title)} />
               <span className="mt-1.5 flex justify-between text-[10px] font-normal"><span className="text-[#b42332]">{errors.title}</span><span className="text-[#8b96a7]">{draft.title.length}/80</span></span>
             </label>
             <label className="block text-[12px] font-semibold text-[#34455d]">
@@ -1681,26 +1712,26 @@ function ListingFormPage({
             </label>
             <div className="grid grid-cols-2 gap-4">
               <label className="block text-[12px] font-semibold text-[#34455d]">Category
-                <select value={draft.category} onChange={(event) => update("category", event.target.value)} className={fieldClass()}>
+                <select value={draft.category} disabled={occupied} onChange={(event) => update("category", event.target.value)} className={fieldClass()}>
                   {["Textbooks", "Electronics", "Clothing", "Daily Essentials", "Other"].map((item) => <option key={item}>{item}</option>)}
                 </select>
               </label>
               <label className="block text-[12px] font-semibold text-[#34455d]">Condition
-                <select value={draft.condition} onChange={(event) => update("condition", event.target.value)} className={fieldClass()}>
+                <select value={draft.condition} disabled={occupied} onChange={(event) => update("condition", event.target.value)} className={fieldClass()}>
                   {CONDITION_OPTIONS.map((item) => <option key={item}>{item}</option>)}
                 </select>
               </label>
               <label className="block text-[12px] font-semibold text-[#34455d]">Estimated selling price
-                <div className="relative"><span className="absolute bottom-0 left-3.5 top-2 grid place-items-center text-[13px] text-[#738096]">$</span><input type="number" min="0.01" step="0.01" value={draft.price} onChange={(event) => update("price", event.target.value)} className={`${fieldClass(Boolean(errors.price))} pl-8`} placeholder="0.00" /></div>
+                <div className="relative"><span className="absolute bottom-0 left-3.5 top-2 grid place-items-center text-[13px] text-[#738096]">￥</span><input type="number" min="0.01" step="0.01" value={draft.price} disabled={occupied} onChange={(event) => update("price", event.target.value)} className={`${fieldClass(Boolean(errors.price))} pl-8`} placeholder="0.00" /></div>
                 {errors.price && <span className="mt-1.5 block text-[10px] font-normal text-[#b42332]">{errors.price}</span>}
               </label>
-              <label className="block text-[12px] font-semibold text-[#34455d]">Available quantity
+              {!backendMode && <label className="block text-[12px] font-semibold text-[#34455d]">Available quantity
                 <input type="number" min="1" step="1" value={draft.quantity} onChange={(event) => update("quantity", event.target.value)} className={fieldClass(Boolean(errors.quantity))} />
                 {errors.quantity && <span className="mt-1.5 block text-[10px] font-normal text-[#b42332]">{errors.quantity}</span>}
-              </label>
+              </label>}
             </div>
             <label className="block text-[12px] font-semibold text-[#34455d]">Trading location
-              <select value={draft.location} onChange={(event) => update("location", event.target.value)} className={fieldClass()}>
+              <select value={draft.location} disabled={occupied} onChange={(event) => update("location", event.target.value)} className={fieldClass()}>
                 {tradingAreas.map((item) => <option key={item}>{item}</option>)}
               </select>
               <span className="mt-1.5 block text-[10px] font-normal text-[#8b96a7]">Choose a public campus or nearby community area.</span>
@@ -1752,6 +1783,7 @@ function ListingFormPage({
 
 function MyListingsPage({
   listings,
+  pageControls,
   onView,
   onEdit,
   onToggleStatus,
@@ -1759,6 +1791,7 @@ function MyListingsPage({
   onBack,
 }: {
   listings: Product[];
+  pageControls?: React.ReactNode;
   onView: (id: number) => void;
   onEdit: (id: number) => void;
   onToggleStatus: (product: Product) => void;
@@ -1773,7 +1806,7 @@ function MyListingsPage({
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.13em] text-[#175cd3]">Seller workspace</p>
           <h1 className="mt-2 text-[30px] font-bold tracking-[-0.8px] text-[#17233a]">My Listings</h1>
-          <p className="mt-2 text-[13px] text-[#788598]">{activeCount} active · {listings.length - activeCount} delisted</p>
+          <p className="mt-2 text-[13px] text-[#788598]">{pageControls ? `${listings.length} listings on this page` : `${activeCount} active · ${listings.length - activeCount} delisted`}</p>
         </div>
         <button onClick={onCreate} className="flex h-11 items-center gap-2 rounded-xl bg-[#175cd3] px-5 text-[12px] font-bold text-white shadow-sm transition hover:bg-[#124eaf]"><span className="text-lg leading-none">+</span> Create Listing</button>
       </div>
@@ -1792,7 +1825,7 @@ function MyListingsPage({
                 </div>
                 <button onClick={() => onView(product.id)} className="mt-3 text-[10px] font-bold text-[#175cd3] hover:underline">View Details</button>
               </div>
-              <p className="text-[20px] font-bold text-[#175cd3] lg:text-right">${product.price}</p>
+              <p className="text-[20px] font-bold text-[#175cd3] lg:text-right">{formatCny(product.price)}</p>
               <div className="grid grid-cols-2 gap-2">
                 <button onClick={() => onEdit(product.id)} className="h-9 rounded-lg border border-[#cdd8e7] text-[10px] font-bold text-[#405775] transition hover:border-[#175cd3] hover:text-[#175cd3]">Edit</button>
                 <button onClick={() => onToggleStatus(product)} className={`h-9 rounded-lg text-[10px] font-bold transition ${product.status === "Delisted" ? "bg-[#eaf2ff] text-[#175cd3] hover:bg-[#dceaff]" : "border border-[#e4c5c9] text-[#a03b46] hover:bg-[#fff3f4]"}`}>{product.status === "Delisted" ? "Relist" : "Delist"}</button>
@@ -1805,6 +1838,7 @@ function MyListingsPage({
           <div><span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-[#edf4ff] text-[#175cd3]"><Icon name="sparkles" size={21} /></span><h2 className="mt-4 text-[16px] font-bold text-[#25354c]">You have no listings yet</h2><p className="mt-1 text-[12px] text-[#7d899b]">Publish your first item for students nearby.</p><button onClick={onCreate} className="mt-5 rounded-xl bg-[#175cd3] px-5 py-2.5 text-[11px] font-bold text-white">Create Listing</button></div>
         </section>
       )}
+      {pageControls}
     </main>
   );
 }
@@ -1853,7 +1887,7 @@ function CartPage({
                   return (
                     <div key={product.id} className={`grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3 p-4 sm:grid-cols-[96px_minmax(0,1fr)_110px_90px] sm:gap-4 sm:p-5 ${index ? "border-t border-[#edf0f4]" : ""}`}>
                       <img src={product.image} alt={product.alt} className="h-16 w-[72px] rounded-xl object-cover sm:h-[82px] sm:w-24" />
-                      <div className="min-w-0"><h3 className="truncate text-[14px] font-bold text-[#24344b]">{product.title}</h3><p className="mt-1.5 text-[10px] text-[#7c899b]">{product.condition} · {product.location} · ${product.price} each</p><button onClick={() => onRemove(product.id)} className="mt-3 text-[10px] font-bold text-[#a63e49] hover:underline">Remove</button></div>
+                      <div className="min-w-0"><h3 className="truncate text-[14px] font-bold text-[#24344b]">{product.title}</h3><p className="mt-1.5 text-[10px] text-[#7c899b]">{product.condition} · {product.location} · {formatCny(product.price)} each</p><button onClick={() => onRemove(product.id)} className="mt-3 text-[10px] font-bold text-[#a63e49] hover:underline">Remove</button></div>
                       <div>
                         <div className="flex h-9 items-center rounded-lg border border-[#d9e1eb]">
                           <button onClick={() => onQuantity(product.id, quantity - 1)} className="h-full w-8 text-[#53647a]" aria-label="Decrease quantity">−</button>
@@ -1862,7 +1896,7 @@ function CartPage({
                         </div>
                         <p className={`mt-1.5 text-center text-[9px] ${stock < quantity ? "font-bold text-[#b42332]" : "text-[#8b96a6]"}`}>{stock < 1 ? "Unavailable" : `${stock} available`}</p>
                       </div>
-                      <p className="text-right text-[16px] font-bold text-[#175cd3]">${(product.price * quantity).toFixed(2)}</p>
+                      <p className="text-right text-[16px] font-bold text-[#175cd3]">{formatCny((product.price * quantity))}</p>
                     </div>
                   );
                 })}
@@ -1871,8 +1905,8 @@ function CartPage({
           </section>
           <aside className="sticky top-[100px] rounded-[20px] border border-[#e1e7ef] bg-white p-6 shadow-[0_8px_28px_rgba(27,47,81,.06)]">
             <h2 className="text-[16px] font-bold text-[#24344b]">Order summary</h2>
-            <div className="mt-5 space-y-3 border-b border-[#edf0f4] pb-5 text-[11px]"><div className="flex justify-between text-[#718095]"><span>Subtotal</span><span className="font-semibold text-[#36475e]">${total.toFixed(2)}</span></div><div className="flex justify-between text-[#718095]"><span>Marketplace fee</span><span className="font-semibold text-[#27805f]">Free</span></div></div>
-            <div className="mt-5 flex items-end justify-between"><span className="text-[12px] font-bold text-[#34455d]">Total</span><span className="text-[25px] font-bold text-[#175cd3]">${total.toFixed(2)}</span></div>
+            <div className="mt-5 space-y-3 border-b border-[#edf0f4] pb-5 text-[11px]"><div className="flex justify-between text-[#718095]"><span>Subtotal</span><span className="font-semibold text-[#36475e]">{formatCny(total)}</span></div><div className="flex justify-between text-[#718095]"><span>Marketplace fee</span><span className="font-semibold text-[#27805f]">Free</span></div></div>
+            <div className="mt-5 flex items-end justify-between"><span className="text-[12px] font-bold text-[#34455d]">Total</span><span className="text-[25px] font-bold text-[#175cd3]">{formatCny(total)}</span></div>
             {hasStockIssue && <div className="mt-4 rounded-lg bg-[#fff2f3] px-3 py-2.5 text-[10px] leading-4 text-[#b42332]">Adjust or remove unavailable items before checkout.</div>}
             <button onClick={onCheckout} disabled={hasStockIssue} className="mt-5 h-12 w-full rounded-xl bg-[#175cd3] text-[12px] font-bold text-white transition hover:bg-[#124eaf] disabled:cursor-not-allowed disabled:bg-[#aeb9c8]">Proceed to Checkout</button>
             <p className="mt-3 text-center text-[9px] leading-4 text-[#8995a7]">No payment is collected in this prototype.</p>
@@ -1896,13 +1930,13 @@ function CheckoutPage({ lines, onBack, onSubmit, submitting = false }: { lines: 
             <div key={product.id} className="grid grid-cols-[70px_1fr_auto] items-center gap-4 border-b border-[#edf0f4] px-6 py-4 last:border-0">
               <img src={product.image} alt="" className="h-16 w-[70px] rounded-lg object-cover" />
               <div><p className="text-[12px] font-bold text-[#304158]">{product.title} <span className="font-normal text-[#8190a3]">× {quantity}</span></p><p className="mt-1 text-[10px] text-[#78869a]">Seller: {product.seller.name}</p><p className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-[#58708f]"><Icon name="location" size={12} />{product.location}</p></div>
-              <p className="text-[14px] font-bold text-[#175cd3]">${(product.price * quantity).toFixed(2)}</p>
+              <p className="text-[14px] font-bold text-[#175cd3]">{formatCny((product.price * quantity))}</p>
             </div>
           ))}
         </section>
         <aside className="rounded-[20px] border border-[#e1e7ef] bg-white p-6 shadow-[0_8px_28px_rgba(27,47,81,.06)]">
           <h2 className="text-[15px] font-bold text-[#26364d]">Reservation total</h2><p className="mt-5 text-[10px] leading-5 text-[#748297]">Submitting creates a mock order and reserves inventory for 30 minutes. No real payment will occur.</p>
-          <div className="my-5 h-px bg-[#edf0f4]" /><div className="flex items-end justify-between"><span className="text-[11px] font-bold">Total</span><span className="text-[24px] font-bold text-[#175cd3]">${total.toFixed(2)}</span></div>
+          <div className="my-5 h-px bg-[#edf0f4]" /><div className="flex items-end justify-between"><span className="text-[11px] font-bold">Total</span><span className="text-[24px] font-bold text-[#175cd3]">{formatCny(total)}</span></div>
           <button onClick={onSubmit} disabled={submitting} className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#175cd3] text-[12px] font-bold text-white hover:bg-[#124eaf] disabled:cursor-not-allowed disabled:bg-[#aeb9c8]">{submitting ? <><Spinner /> Reserving…</> : "Submit Order"}</button>
         </aside>
       </div>
@@ -1936,7 +1970,7 @@ function OrdersPage({ orders, user, onView, onBack }: { orders: Order[]; user: U
           return <section key={status}><div className="mb-3 flex items-center gap-2"><StatusBadge status={status} /><span className="text-[10px] text-[#8490a2]">{sectionOrders.length} order{sectionOrders.length > 1 ? "s" : ""}</span></div><div className="space-y-3">{sectionOrders.map((order) => (
             <article key={order.id} className="grid grid-cols-1 items-center gap-3 rounded-2xl border border-[#e1e7ef] bg-white p-5 shadow-[0_4px_18px_rgba(27,47,81,.04)] lg:grid-cols-[1fr_170px_130px] lg:gap-5">
               <div className="flex items-center gap-4"><div className="flex -space-x-3">{order.items.slice(0, 3).map((item) => <img key={item.productId} src={item.image} alt="" className="h-14 w-14 rounded-xl border-2 border-white object-cover" />)}</div><div><p className="text-[11px] font-bold text-[#26374f]">{order.id}</p><p className="mt-1 max-w-[390px] truncate text-[10px] text-[#768397]">{order.items.map((item) => `${item.title} × ${item.quantity}`).join(", ")}</p><p className="mt-1 text-[9px] text-[#929cab]">{scope === "purchases" ? `Seller: ${Array.from(new Set(order.items.map((item) => item.sellerName))).join(", ")}` : `Buyer: ${order.buyerName}`}{order.pickupLocation ? ` · ${order.pickupLocation}` : ""}</p></div></div>
-              <p className="text-[17px] font-bold text-[#175cd3] lg:text-right">${order.total.toFixed(2)}</p>
+              <p className="text-[17px] font-bold text-[#175cd3] lg:text-right">{formatCny(order.total)}</p>
               <button onClick={() => onView(order.id)} className="h-9 rounded-lg border border-[#cbd7e7] text-[10px] font-bold text-[#365477] hover:border-[#175cd3] hover:text-[#175cd3]">Order Details</button>
             </article>
           ))}</div></section>;
@@ -1959,8 +1993,12 @@ function OrderDetailsPage({
   reviewTargets,
   onReview,
   pickupOptions,
+  backendReview,
+  backendMode = false,
 }: {
+  backendMode?: boolean;
   order: Order; user: User; now: number; onBack: () => void; onPay: () => void; onCancel: () => void; onExpire: () => void; onPickup: (pickupPointId: number, location: string) => void; onHandover: () => void; onConfirmReceipt: () => void; pickupOptions?: { id: number; name: string }[];
+  backendReview?: React.ReactNode;
   reviewTargets: { id: string; name: string; reviewed: boolean }[];
   onReview: (target: { id: string; name: string }) => void;
 }) {
@@ -1973,7 +2011,7 @@ function OrderDetailsPage({
   const area = order.items[0]?.location ?? "Central Campus";
   const locations = pickupOptions?.length
     ? pickupOptions.map((option) => option.name)
-    : pickupLocations[area] ?? [`${area} Community Center`, `${area} Public Library Entrance`, `${area} Transit Stop`];
+    : backendMode ? [] : pickupLocations[area] ?? [`${area} Community Center`, `${area} Public Library Entrance`, `${area} Transit Stop`];
   const progress = order.status === "Completed" ? 4 : order.status === "Awaiting Pickup" ? (order.handedOver ? 3 : 2) : order.status === "Awaiting Payment" ? 1 : 0;
   return (
     <main className="mx-auto max-w-[1050px] px-4 pb-16 pt-8 sm:px-6 lg:px-10">
@@ -1983,13 +2021,14 @@ function OrderDetailsPage({
         {!["Cancelled", "Expired"].includes(order.status) && <div className="mt-8 grid grid-cols-4">{["Order placed", "Payment reserved", "Handed over", "Completed"].map((label, index) => <div key={label} className="relative text-center"><div className={`absolute left-0 right-0 top-3 h-0.5 ${index <= progress ? "bg-[#175cd3]" : "bg-[#dfe5ed]"} ${index === 0 ? "left-1/2" : ""} ${index === 3 ? "right-1/2" : ""}`} /><span className={`relative mx-auto grid h-6 w-6 place-items-center rounded-full text-[9px] font-bold ${index <= progress ? "bg-[#175cd3] text-white" : "bg-[#e9edf3] text-[#8490a2]"}`}>{index < progress ? <Icon name="check" size={11} /> : index + 1}</span><p className="mt-2 text-[9px] font-semibold text-[#647389]">{label}</p></div>)}</div>}
       </div>
       <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section className="overflow-hidden rounded-[20px] border border-[#e1e7ef] bg-white">{order.items.map((item) => <div key={item.productId} className="grid grid-cols-[72px_1fr_auto] items-center gap-4 border-b border-[#edf0f4] p-5 last:border-0"><img src={item.image} alt="" className="h-16 w-[72px] rounded-lg object-cover" /><div><h2 className="text-[12px] font-bold text-[#2a3b53]">{item.title} × {item.quantity}</h2><p className="mt-1 text-[10px] text-[#7c899b]">{item.condition} · {item.location}</p><p className="mt-1 text-[9px] text-[#8995a6]">{isBuyer ? `Seller: ${item.sellerName}` : `Buyer: ${order.buyerName}`}</p></div><p className="text-[14px] font-bold text-[#175cd3]">${(item.price * item.quantity).toFixed(2)}</p></div>)}</section>
+        <section className="overflow-hidden rounded-[20px] border border-[#e1e7ef] bg-white">{order.items.map((item) => <div key={item.productId} className="grid grid-cols-[72px_1fr_auto] items-center gap-4 border-b border-[#edf0f4] p-5 last:border-0"><img src={item.image} alt="" className="h-16 w-[72px] rounded-lg object-cover" /><div><h2 className="text-[12px] font-bold text-[#2a3b53]">{item.title} × {item.quantity}</h2><p className="mt-1 text-[10px] text-[#7c899b]">{item.condition} · {item.location}</p><p className="mt-1 text-[9px] text-[#8995a6]">{isBuyer ? `Seller: ${item.sellerName}` : `Buyer: ${order.buyerName}`}</p></div><p className="text-[14px] font-bold text-[#175cd3]">{formatCny((item.price * item.quantity))}</p></div>)}</section>
         <aside className="space-y-4">
-          {order.status === "Awaiting Payment" && isBuyer && <section className="rounded-[18px] border border-[#f0d9aa] bg-[#fffbf2] p-5"><p className="text-[10px] font-bold uppercase tracking-wide text-[#9a650d]">Payment reservation</p><p className="mt-2 text-[27px] font-bold tabular-nums text-[#5b4826]">{timer}</p><p className="mt-1 text-[9px] leading-4 text-[#8a7650]">Demo countdown. Inventory releases when time expires.</p><button onClick={onPay} className="mt-4 h-10 w-full rounded-xl bg-[#175cd3] text-[11px] font-bold text-white">Simulate Payment</button><div className="mt-2 grid grid-cols-2 gap-2"><button onClick={onCancel} className="h-9 rounded-lg border border-[#dfc7c9] text-[9px] font-bold text-[#a23c47]">Cancel Order</button><button onClick={onExpire} className="h-9 rounded-lg border border-[#d9dfe8] text-[9px] font-bold text-[#65748a]">Expire Now</button></div></section>}
+          {order.status === "Awaiting Payment" && isBuyer && <section className="rounded-[18px] border border-[#f0d9aa] bg-[#fffbf2] p-5"><p className="text-[10px] font-bold uppercase tracking-wide text-[#9a650d]">Payment reservation</p><p className="mt-2 text-[27px] font-bold tabular-nums text-[#5b4826]">{timer}</p><p className="mt-1 text-[9px] leading-4 text-[#8a7650]">Demo countdown. Inventory releases when time expires.</p><button onClick={onPay} className="mt-4 h-10 w-full rounded-xl bg-[#175cd3] text-[11px] font-bold text-white">Simulate Payment</button><div className="mt-2 grid grid-cols-2 gap-2"><button onClick={onCancel} className="h-9 rounded-lg border border-[#dfc7c9] text-[9px] font-bold text-[#a23c47]">Cancel Order</button>{!backendMode && <button onClick={onExpire} className="h-9 rounded-lg border border-[#d9dfe8] text-[9px] font-bold text-[#65748a]">Expire Now</button>}</div></section>}
           {order.status === "Awaiting Pickup" && <section className="rounded-[18px] border border-[#dce5f1] bg-white p-5"><h2 className="text-[12px] font-bold text-[#2d405a]">Public pickup location</h2><p className="mt-1 text-[9px] leading-4 text-[#7b899c]">Choose a public meeting point in {area}. No GPS or home address is requested.</p>{isBuyer && !order.handedOver ? <><select value={pickup} onChange={(event) => setPickup(event.target.value)} className="mt-3 h-10 w-full rounded-lg border border-[#d7e0eb] bg-white px-3 text-[10px] outline-none focus:border-[#175cd3]"><option value="">Select a location</option>{locations.map((location) => <option key={location}>{location}</option>)}</select><button disabled={!pickup} onClick={() => onPickup(pickupOptions?.find((option) => option.name === pickup)?.id ?? -1, pickup)} className="mt-2 h-9 w-full rounded-lg bg-[#175cd3] text-[10px] font-bold text-white disabled:bg-[#aeb9c8]">Save Pickup Location</button></> : <p className="mt-3 rounded-lg bg-[#f1f6fd] px-3 py-2.5 text-[10px] font-bold text-[#315078]">{order.pickupLocation ?? "Buyer has not selected a location yet."}</p>}</section>}
           {order.status === "Awaiting Pickup" && isSeller && !order.handedOver && <button onClick={onHandover} className="h-11 w-full rounded-xl bg-[#175cd3] text-[11px] font-bold text-white">Mark as Handed Over</button>}
           {order.status === "Awaiting Pickup" && isBuyer && <button onClick={onConfirmReceipt} disabled={!order.handedOver} className="h-11 w-full rounded-xl bg-[#22805f] text-[11px] font-bold text-white disabled:cursor-not-allowed disabled:bg-[#aeb9c8]">{order.handedOver ? "Confirm Receipt" : "Waiting for Seller Handover"}</button>}
-          <section className="rounded-[18px] border border-[#e1e7ef] bg-white p-5"><div className="flex justify-between text-[11px]"><span className="font-semibold text-[#6d7b8f]">Order total</span><span className="text-[20px] font-bold text-[#175cd3]">${order.total.toFixed(2)}</span></div></section>
+          <section className="rounded-[18px] border border-[#e1e7ef] bg-white p-5"><div className="flex justify-between text-[11px]"><span className="font-semibold text-[#6d7b8f]">Order total</span><span className="text-[20px] font-bold text-[#175cd3]">{formatCny(order.total)}</span></div></section>
+          {backendReview}
           {order.status === "Completed" && reviewTargets.length > 0 && (
             <section className="rounded-[18px] border border-[#e1e7ef] bg-white p-5">
               <h2 className="text-[12px] font-bold text-[#2d405a]">Transaction reviews</h2>
@@ -2057,11 +2096,11 @@ function ExchangeItemList({ items, title }: { items: ExchangeItem[]; title?: str
           <div key={item.productId} className="flex items-center gap-3 rounded-xl border border-[#e8ecf2] bg-[#fafbfd] p-2.5">
             <img src={item.image} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />
             <div className="min-w-0 flex-1"><p className="truncate text-[12px] font-bold text-[#2a3b53]">{item.title}</p><p className="text-[10px] text-[#7c899b]">{item.condition} · {item.location}</p></div>
-            <p className="text-[12px] font-bold text-[#175cd3]">${item.value}</p>
+            <p className="text-[12px] font-bold text-[#175cd3]">{formatCny(item.value)}</p>
           </div>
         ))}
       </div>
-      <p className="mt-2 flex justify-between text-[11px] font-semibold text-[#5d6b80]"><span>Estimated total</span><span className="text-[#175cd3]">${totalValue(items)}</span></p>
+      <p className="mt-2 flex justify-between text-[11px] font-semibold text-[#5d6b80]"><span>Estimated total</span><span className="text-[#175cd3]">{formatCny(totalValue(items))}</span></p>
     </div>
   );
 }
@@ -2080,7 +2119,7 @@ function ProductPicker({ products, selectedIds, max = 5, reasonFor, onToggle, on
             onToggle(product.id);
           }} className={`flex items-center gap-3 rounded-xl border p-2.5 text-left transition ${selected ? "border-[#175cd3] bg-[#edf4ff]" : "border-[#dfe5ed] hover:border-[#b6c9e5]"} ${disabled ? "cursor-not-allowed opacity-55 hover:border-[#dfe5ed]" : ""}`}>
             <img src={product.image} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />
-            <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-bold text-[#2a3b53]">{product.title}</span><span className="block text-[10px] text-[#7c899b]">{product.condition} · ${product.price}</span>{reason && <span className="block text-[10px] font-semibold text-[#b25a1b]">{reason}</span>}</span>
+            <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-bold text-[#2a3b53]">{product.title}</span><span className="block text-[10px] text-[#7c899b]">{product.condition} · {formatCny(product.price)}</span>{reason && <span className="block text-[10px] font-semibold text-[#b25a1b]">{reason}</span>}</span>
             <span className={`grid h-5 w-5 shrink-0 place-items-center rounded border ${selected ? "border-[#175cd3] bg-[#175cd3] text-white" : "border-[#b8c2d0]"}`}>{selected && <Icon name="check" size={11} />}</span>
           </button>
         );
@@ -2370,7 +2409,8 @@ function AppealStatusBadge({ status }: { status: AppealStatus }) {
   return <span className={`shrink-0 rounded-full px-2.5 py-1 text-[9px] font-bold ${styles[status]}`}>{status}</span>;
 }
 
-function AdminShell({ page, counts, onNavigate, onExit, onSwitch, children }: {
+function AdminShell({ page, counts, onNavigate, onExit, onSwitch, children, backendMode = false }: {
+  backendMode?: boolean;
   page: AdminPage;
   counts: { pendingReports: number; pendingAppeals: number; activeBans: number };
   onNavigate: (page: AdminPage) => void;
@@ -2395,7 +2435,7 @@ function AdminShell({ page, counts, onNavigate, onExit, onSwitch, children }: {
           <h1 className="mt-2 text-[30px] font-bold tracking-[-0.8px] text-[#17233a]">{ADMIN_PAGE_LABELS[page]}</h1>
         </div>
         <div className="flex items-center gap-2">
-          <span className="rounded-full border border-[#f0d9aa] bg-[#fffbf2] px-3 py-1.5 text-[10px] font-bold text-[#9a650d]">Prototype Demo Mode</span>
+          {!backendMode && <span className="rounded-full border border-[#f0d9aa] bg-[#fffbf2] px-3 py-1.5 text-[10px] font-bold text-[#9a650d]">Prototype Demo Mode</span>}
           <button onClick={onExit} className="h-9 rounded-lg border border-[#d6dee9] bg-white px-3 text-[10px] font-bold text-[#5d6c80] hover:bg-[#f6f8fb]">Exit to Marketplace</button>
         </div>
       </div>
@@ -2410,11 +2450,11 @@ function AdminShell({ page, counts, onNavigate, onExit, onSwitch, children }: {
               </button>
             ))}
           </nav>
-          <div className="rounded-[18px] border border-dashed border-[#bcd0ee] bg-[#f5f9ff] p-4">
+          {!backendMode && <div className="rounded-[18px] border border-dashed border-[#bcd0ee] bg-[#f5f9ff] p-4">
             <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#175cd3]">Switch to user mode</p>
             <p className="mb-3 mt-1 text-[10px] leading-4 text-[#6f7e93]">Jump into a demo user account to see the member experience.</p>
             <DemoAccountSwitcher onSwitch={onSwitch} />
-          </div>
+          </div>}
         </aside>
         <section className="min-w-0">{children}</section>
       </div>
@@ -2750,7 +2790,7 @@ function AdminProductsPage({ products, reports, onRemove, onView }: {
             <img src={product.image} alt="" className={`h-14 w-14 rounded-xl object-cover ${status === "Removed" ? "opacity-50 grayscale" : ""}`} />
             <div className="min-w-0 flex-1">
               <p className="flex flex-wrap items-center gap-2 text-[13px] font-bold text-[#22314a]">{product.title}{reportCount > 0 && <span className="rounded-full bg-[#fff4db] px-2 py-0.5 text-[8px] font-bold text-[#9a650d]">{reportCount} report{reportCount === 1 ? "" : "s"}</span>}</p>
-              <p className="mt-0.5 text-[10px] text-[#8490a2]">#{product.id} · {product.seller.name} · {product.category} · ${product.price}</p>
+              <p className="mt-0.5 text-[10px] text-[#8490a2]">#{product.id} · {product.seller.name} · {product.category} · {formatCny(product.price)}</p>
             </div>
             <span className={`rounded-full px-2.5 py-1 text-[9px] font-bold ${statusStyle(status)}`}>{status}</span>
             <div className="flex gap-2">
@@ -3008,23 +3048,22 @@ function MyAppealsPage({ user, bans, appeals, onSubmit, onBack }: {
   );
 }
 
-function ReportProductModal({ product, onSubmit, onClose }: {
+function ReportProductModal({ product, onSubmit, onClose, backendMode }: {
   product: Product;
-  onSubmit: (reason: string, details: string) => string;
+  onSubmit: (reason: string, details: string) => string | Promise<string>;
+  backendMode: boolean;
   onClose: () => void;
 }) {
-  const [reason, setReason] = useState(REPORT_REASONS[0]);
+  const [reason, setReason] = useState(backendMode ? "FAKE_INFO" : REPORT_REASONS[0]);
   const [details, setDetails] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const submit = () => {
+  const submit = async () => {
     if (submitting) return;
     setError("");
     setSubmitting(true);
-    window.setTimeout(() => {
-      const result = onSubmit(reason, details);
-      if (result) { setError(result); setSubmitting(false); }
-    }, 500);
+    const result = await onSubmit(reason, details);
+    if (result) { setError(result); setSubmitting(false); }
   };
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center bg-[#101828]/45 px-6 backdrop-blur-[2px]" role="presentation" onMouseDown={onClose}>
@@ -3036,11 +3075,11 @@ function ReportProductModal({ product, onSubmit, onClose }: {
         </div>
         <label className="mt-4 block text-[12px] font-semibold text-[#34455d]">Reason <span className="text-[#d14350]">*</span>
           <select value={reason} onChange={(event) => setReason(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-[#dce3ec] bg-[#fbfcfe] px-3.5 text-[12px] outline-none focus:border-[#175cd3]">
-            {REPORT_REASONS.map((item) => <option key={item}>{item}</option>)}
+            {backendMode ? Object.entries(api.reportReasons).map(([value, label]) => <option key={value} value={value}>{label}</option>) : REPORT_REASONS.map((item) => <option key={item}>{item}</option>)}
           </select>
         </label>
         <label className="mt-4 block text-[12px] font-semibold text-[#34455d]">Additional details <span className="font-normal text-[#8b96a7]">(optional)</span>
-          <textarea value={details} onChange={(event) => setDetails(event.target.value)} rows={3} maxLength={300} placeholder="Anything the moderation team should know." className="mt-2 w-full resize-none rounded-xl border border-[#dce3ec] bg-[#fbfcfe] px-3.5 py-3 text-[12px] font-normal leading-5 outline-none focus:border-[#175cd3] focus:bg-white focus:ring-4 focus:ring-[#175cd3]/10" />
+          <textarea value={details} onChange={(event) => setDetails(event.target.value)} rows={3} maxLength={backendMode ? 500 : 300} placeholder="Anything the moderation team should know." className="mt-2 w-full resize-none rounded-xl border border-[#dce3ec] bg-[#fbfcfe] px-3.5 py-3 text-[12px] font-normal leading-5 outline-none focus:border-[#175cd3] focus:bg-white focus:ring-4 focus:ring-[#175cd3]/10" />
         </label>
         {error && <div role="alert" className="mt-3 rounded-lg border border-[#f2c7cb] bg-[#fff5f5] px-3.5 py-3 text-[12px] text-[#b42332]">{error}</div>}
         <div className="mt-6 flex justify-end gap-3">
@@ -3098,8 +3137,8 @@ function ExchangePackagesPage({ packages, ownedProducts, reasonFor, onSave, onDe
           {selected.length > 0 && (
             <div className="mt-5 rounded-xl border border-[#dce5f2] bg-[#f7faff] p-4">
               <p className="text-[11px] font-bold text-[#2a3b53]">Package contents</p>
-              <div className="mt-3 space-y-2">{selected.map((product) => <div key={product.id} className="flex items-center gap-3 rounded-lg bg-white p-2"><img src={product.image} alt="" className="h-10 w-10 rounded-md object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-[#2a3b53]">{product.title}</p><p className="text-[10px] text-[#7c899b]">{product.condition} · ${product.price}</p></div><button type="button" onClick={() => toggle(product.id)} className="rounded-lg border border-[#e0c8cb] px-2.5 py-1.5 text-[10px] font-bold text-[#a23c47] hover:bg-[#fff5f5]" aria-label={`Remove ${product.title}`}>Remove</button></div>)}</div>
-              <p className="mt-3 flex justify-between text-[12px] font-bold text-[#34455d]"><span>Total estimated value</span><span className="text-[#175cd3]">${selected.reduce((sum, product) => sum + product.price, 0)}</span></p>
+              <div className="mt-3 space-y-2">{selected.map((product) => <div key={product.id} className="flex items-center gap-3 rounded-lg bg-white p-2"><img src={product.image} alt="" className="h-10 w-10 rounded-md object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-[#2a3b53]">{product.title}</p><p className="text-[10px] text-[#7c899b]">{product.condition} · {formatCny(product.price)}</p></div><button type="button" onClick={() => toggle(product.id)} className="rounded-lg border border-[#e0c8cb] px-2.5 py-1.5 text-[10px] font-bold text-[#a23c47] hover:bg-[#fff5f5]" aria-label={`Remove ${product.title}`}>Remove</button></div>)}</div>
+              <p className="mt-3 flex justify-between text-[12px] font-bold text-[#34455d]"><span>Total estimated value</span><span className="text-[#175cd3]">{formatCny(selected.reduce((sum, product) => sum + product.price, 0))}</span></p>
             </div>
           )}
           <ErrorBox message={error} />
@@ -3117,8 +3156,8 @@ function ExchangePackagesPage({ packages, ownedProducts, reasonFor, onSave, onDe
             const stale = pkg.productIds.length !== items.length || items.some((product) => reasonFor(product));
             return (
               <article key={pkg.id} className={exchangeCard}>
-                <div className="flex items-start justify-between gap-3"><div><h2 className="text-[15px] font-bold text-[#223149]">{pkg.name}</h2><p className="mt-1 text-[10px] text-[#8490a2]">{items.length} {items.length === 1 ? "product" : "products"} · Updated {formatDate(pkg.updatedAt)}</p></div><span className="text-[18px] font-bold text-[#175cd3]">${items.reduce((sum, product) => sum + product.price, 0)}</span></div>
-                <div className="mt-4 space-y-2">{items.map((product) => <div key={product.id} className="flex items-center gap-3"><img src={product.image} alt="" className="h-10 w-10 rounded-lg object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-[11px] font-semibold text-[#2a3b53]">{product.title}</p><p className="text-[10px] text-[#7c899b]">{product.condition} · ${product.price}</p></div>{reasonFor(product) && <span className="rounded-full bg-[#fff0e0] px-2 py-1 text-[9px] font-bold text-[#b25a1b]">{reasonFor(product)}</span>}</div>)}</div>
+                <div className="flex items-start justify-between gap-3"><div><h2 className="text-[15px] font-bold text-[#223149]">{pkg.name}</h2><p className="mt-1 text-[10px] text-[#8490a2]">{items.length} {items.length === 1 ? "product" : "products"} · Updated {formatDate(pkg.updatedAt)}</p></div><span className="text-[18px] font-bold text-[#175cd3]">{formatCny(items.reduce((sum, product) => sum + product.price, 0))}</span></div>
+                <div className="mt-4 space-y-2">{items.map((product) => <div key={product.id} className="flex items-center gap-3"><img src={product.image} alt="" className="h-10 w-10 rounded-lg object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-[11px] font-semibold text-[#2a3b53]">{product.title}</p><p className="text-[10px] text-[#7c899b]">{product.condition} · {formatCny(product.price)}</p></div>{reasonFor(product) && <span className="rounded-full bg-[#fff0e0] px-2 py-1 text-[9px] font-bold text-[#b25a1b]">{reasonFor(product)}</span>}</div>)}</div>
                 {stale && <p className="mt-3 rounded-lg bg-[#fff8ec] px-3 py-2 text-[10px] leading-4 text-[#8a5a14]">Some products are unavailable. Edit this package before using it.</p>}
                 {deleteId === pkg.id ? (
                   <div className="mt-5 flex items-center justify-between gap-3 rounded-xl bg-[#fff5f5] p-3"><p className="text-[11px] font-semibold text-[#a23c47]">Delete this package?</p><div className="flex gap-2"><button onClick={() => setDeleteId(null)} className="h-9 rounded-lg border border-[#d6dee9] bg-white px-3 text-[10px] font-bold text-[#5d6c80]">Keep</button><button onClick={() => { onDelete(pkg.id); setDeleteId(null); setSuccess("Package deleted."); }} className="h-9 rounded-lg bg-[#a83c47] px-3 text-[10px] font-bold text-white">Delete</button></div></div>
@@ -3175,7 +3214,7 @@ function ExchangeProposalPage({ product, user, packages, ownedProducts, reasonFo
           <p className="mt-4 text-[10px] font-bold uppercase tracking-[0.1em] text-[#8994a6]">Requested product</p>
           <h2 className="mt-2 text-[15px] font-bold leading-5 text-[#25364e]">{product.title}</h2>
           <p className="mt-2 text-[12px] text-[#738096]">{product.condition} · {product.location}</p>
-          <p className="mt-2 text-[16px] font-bold text-[#175cd3]">Est. ${product.price}</p>
+          <p className="mt-2 text-[16px] font-bold text-[#175cd3]">Est. {formatCny(product.price)}</p>
           <div className="mt-4 flex items-center gap-2 border-t border-[#edf0f4] pt-4"><img src={product.seller.avatar} alt="" className="h-9 w-9 rounded-full object-cover" /><div><p className="text-[10px] text-[#8994a6]">Owner</p><p className="text-[12px] font-bold text-[#3a4c65]">{product.seller.name}</p></div></div>
           {product.seller.exchangeEnabled !== false && <p className="mt-3 text-[10px] leading-4 text-[#6f7e93]">Interested in: {(product.seller.exchangeCategories ?? []).join(", ") || "Anything"}</p>}
         </aside>
@@ -3192,8 +3231,8 @@ function ExchangeProposalPage({ product, user, packages, ownedProducts, reasonFo
               <label className="block text-[12px] font-semibold text-[#34455d]">Your exchange package
                 <select value={packageId} onChange={(event) => { setPackageId(event.target.value); setError(""); }} className={exchangeInput}>{packages.map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.name} ({pkg.productIds.length} {pkg.productIds.length === 1 ? "item" : "items"})</option>)}</select>
               </label>
-              <div className="mt-4 space-y-2">{items.map((item) => <div key={item.id} className="flex items-center gap-3 rounded-xl border border-[#e8ecf2] bg-[#fafbfd] p-2.5"><img src={item.image} alt="" className="h-12 w-12 rounded-lg object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-bold text-[#2a3b53]">{item.title}</p><p className="text-[10px] text-[#7c899b]">{item.condition}</p>{reasonFor(item) && <p className="text-[10px] font-semibold text-[#b25a1b]">{reasonFor(item)}</p>}</div><p className="text-[12px] font-bold text-[#175cd3]">${item.price}</p></div>)}</div>
-              <div className="mt-3 grid grid-cols-2 gap-3 rounded-xl bg-[#f2f6fc] p-3 text-[11px]"><div><p className="text-[#7c899b]">Your offer</p><p className="mt-0.5 text-[15px] font-bold text-[#175cd3]">${offerTotal}</p></div><div><p className="text-[#7c899b]">Requested</p><p className="mt-0.5 text-[15px] font-bold text-[#175cd3]">${product.price}</p></div></div>
+              <div className="mt-4 space-y-2">{items.map((item) => <div key={item.id} className="flex items-center gap-3 rounded-xl border border-[#e8ecf2] bg-[#fafbfd] p-2.5"><img src={item.image} alt="" className="h-12 w-12 rounded-lg object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-bold text-[#2a3b53]">{item.title}</p><p className="text-[10px] text-[#7c899b]">{item.condition}</p>{reasonFor(item) && <p className="text-[10px] font-semibold text-[#b25a1b]">{reasonFor(item)}</p>}</div><p className="text-[12px] font-bold text-[#175cd3]">{formatCny(item.price)}</p></div>)}</div>
+              <div className="mt-3 grid grid-cols-2 gap-3 rounded-xl bg-[#f2f6fc] p-3 text-[11px]"><div><p className="text-[#7c899b]">Your offer</p><p className="mt-0.5 text-[15px] font-bold text-[#175cd3]">{formatCny(offerTotal)}</p></div><div><p className="text-[#7c899b]">Requested</p><p className="mt-0.5 text-[15px] font-bold text-[#175cd3]">{formatCny(product.price)}</p></div></div>
               {blocked && <p className="mt-3 text-[11px] font-semibold text-[#b25a1b]">{blocked.title} is {reasonFor(blocked).toLowerCase()}. Edit this package or pick another.</p>}
               <label className="mt-5 block text-[12px] font-semibold text-[#34455d]">Message <span className="font-normal text-[#8b96a7]">(optional)</span>
                 <textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength={300} rows={4} placeholder={`Hi ${product.seller.name.split(" ")[0]}, I would love to trade for this.`} className="mt-2 w-full resize-none rounded-xl border border-[#dce3ec] bg-[#fbfcfe] px-3.5 py-3 text-[12px] font-normal leading-5 outline-none focus:border-[#175cd3] focus:bg-white focus:ring-4 focus:ring-[#175cd3]/10" />
@@ -3263,8 +3302,8 @@ function ProposalCard({ proposal, user, now, onOpen }: { proposal: ExchangePropo
         <ExchangeStatusBadge status={proposal.status} />
       </div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
-        <div><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#8490a2]">{sent ? "You offer" : "They offer"}</p><div className="mt-2 flex -space-x-2">{proposal.offered.map((item) => <img key={item.productId} src={item.image} alt={item.title} title={item.title} className="h-10 w-10 rounded-lg border-2 border-white object-cover" />)}</div><p className="mt-2 text-[11px] text-[#5d6b80]">{proposal.offered.map((item) => item.title).join(", ")}</p><p className="mt-1 text-[11px] font-bold text-[#175cd3]">Est. ${totalValue(proposal.offered)}</p></div>
-        <div><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#8490a2]">{sent ? "You requested" : "They requested"}</p><div className="mt-2 flex -space-x-2">{proposal.requested.map((item) => <img key={item.productId} src={item.image} alt={item.title} title={item.title} className="h-10 w-10 rounded-lg border-2 border-white object-cover" />)}</div><p className="mt-2 text-[11px] text-[#5d6b80]">{proposal.requested.map((item) => item.title).join(", ")}</p><p className="mt-1 text-[11px] font-bold text-[#175cd3]">Est. ${totalValue(proposal.requested)}</p></div>
+        <div><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#8490a2]">{sent ? "You offer" : "They offer"}</p><div className="mt-2 flex -space-x-2">{proposal.offered.map((item) => <img key={item.productId} src={item.image} alt={item.title} title={item.title} className="h-10 w-10 rounded-lg border-2 border-white object-cover" />)}</div><p className="mt-2 text-[11px] text-[#5d6b80]">{proposal.offered.map((item) => item.title).join(", ")}</p><p className="mt-1 text-[11px] font-bold text-[#175cd3]">Est. {formatCny(totalValue(proposal.offered))}</p></div>
+        <div><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#8490a2]">{sent ? "You requested" : "They requested"}</p><div className="mt-2 flex -space-x-2">{proposal.requested.map((item) => <img key={item.productId} src={item.image} alt={item.title} title={item.title} className="h-10 w-10 rounded-lg border-2 border-white object-cover" />)}</div><p className="mt-2 text-[11px] text-[#5d6b80]">{proposal.requested.map((item) => item.title).join(", ")}</p><p className="mt-1 text-[11px] font-bold text-[#175cd3]">Est. {formatCny(totalValue(proposal.requested))}</p></div>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#edf0f4] pt-4">
         <div className="text-[10px] leading-4 text-[#8490a2]">Created {formatDate(proposal.createdAt)}<br />{proposal.status === "Pending" ? <span className="font-semibold text-[#9a650d]">Expires {formatDate(proposal.expiresAt)} · {formatRemaining(proposal.expiresAt - now)}</span> : proposal.status === "Expired" ? `Expired ${formatDate(proposal.expiresAt)}` : `Offer window ended ${formatDate(proposal.expiresAt)}`}</div>
@@ -3322,10 +3361,10 @@ function ExchangeCenterPage({ user, proposals, notifications, now, onOpen, onMar
         <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#175cd3]">Prototype demo accounts</p><p className="mt-1 text-[11px] text-[#6f7e93]">Signed in as {user.nickname}. Switch accounts to play both sides. No passwords are used.</p></div><div className="flex flex-wrap items-center gap-3"><DemoAccountSwitcher currentId={user.username} onSwitch={onSwitch} /><button onClick={onReset} className="h-9 rounded-lg border border-[#d6dee9] bg-white px-3 text-[10px] font-bold text-[#5d6c80] hover:bg-[#f6f8fb]">Reset exchange demo data</button></div></div>
       </section>
       )}
-      <section className={`${exchangeCard} mb-6 !p-5`}>
+      {!backendMode && <section className={`${exchangeCard} mb-6 !p-5`}>
         <div className="flex items-center justify-between"><h2 className="text-[13px] font-bold text-[#34455d]">Notifications {unread > 0 && <span className="ml-1 rounded-full bg-[#175cd3] px-2 py-0.5 text-[10px] text-white">{unread} new</span>}</h2>{unread > 0 && <button onClick={onMarkRead} className="text-[11px] font-bold text-[#175cd3] hover:underline">Mark all as read</button>}</div>
         {notifications.length === 0 ? <p className="mt-3 text-[11px] text-[#8490a2]">No notifications yet. Status changes appear here.</p> : <ul className="mt-3 space-y-2">{notifications.slice(0, 5).map((note) => <li key={note.id}><button onClick={() => note.proposalId && onOpen(note.proposalId)} className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left text-[11px] transition hover:bg-[#f1f6fd] ${note.read ? "text-[#7c899b]" : "bg-[#f5f9ff] font-semibold text-[#2a3b53]"}`}><span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${note.read ? "bg-[#cfd6e0]" : "bg-[#175cd3]"}`} /><span className="flex-1">{note.message}</span><span className="shrink-0 text-[9px] font-normal text-[#97a1af]">{formatDate(note.createdAt)}</span></button></li>)}</ul>}
-      </section>
+      </section>}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div role="tablist" className="flex flex-wrap gap-2">{tabs.map((item) => <button key={item.id} role="tab" aria-selected={tab === item.id} onClick={() => { setTab(item.id); setStatusFilter("All statuses"); }} className={`rounded-xl px-4 py-2.5 text-[12px] font-bold transition ${tab === item.id ? "bg-[#175cd3] text-white" : "border border-[#dfe5ed] bg-white text-[#56657a] hover:border-[#b6c9e5]"}`}>{item.label} <span className={`ml-1 text-[10px] ${tab === item.id ? "text-white/80" : "text-[#9aa4b3]"}`}>{groups[item.id].length}</span></button>)}</div>
         {filterable && <label className="flex items-center gap-2 text-[11px] text-[#718096]">Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-10 rounded-xl border border-[#dfe5ed] bg-white px-3 text-[12px] font-medium text-[#334158] outline-none focus:border-[#175cd3]"><option>All statuses</option>{["Pending", "Rejected", "Countered", "Expired", "Cancelled"].map((status) => <option key={status}>{status}</option>)}</select></label>}
@@ -3341,12 +3380,13 @@ function ExchangeCenterPage({ user, proposals, notifications, now, onOpen, onMar
   );
 }
 
-function ExchangeDetailsPage({ proposal, thread, user, now, busy, onBack, onOpen, onAccept, onReject, onCounter, onWithdraw, onExpireNow, onSaveLocation, onConfirm, onCancelExchange, onVerifyCode, reviewTarget, onReview }: {
+function ExchangeDetailsPage({ proposal, thread, user, now, busy, backendMode, onBack, onOpen, onAccept, onReject, onCounter, onWithdraw, onExpireNow, onSaveLocation, onConfirm, onCancelExchange, onVerifyCode, reviewTarget, onReview }: {
   proposal: ExchangeProposal;
   thread: ExchangeProposal[];
   user: User;
   now: number;
   busy: boolean;
+  backendMode: boolean;
   onBack: () => void;
   onOpen: (id: string) => void;
   onAccept: () => void;
@@ -3365,11 +3405,14 @@ function ExchangeDetailsPage({ proposal, thread, user, now, busy, onBack, onOpen
   const isRecipient = proposal.recipientId === user.username;
   const [confirmReject, setConfirmReject] = useState(false);
   const [location, setLocation] = useState(proposal.meetingLocation ?? "");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!backendMode);
   useEffect(() => { const timer = window.setTimeout(() => setLoading(false), 400); return () => window.clearTimeout(timer); }, []);
   const areas = Array.from(new Set([...proposal.offered, ...proposal.requested].map((item) => item.location)));
   const locations = areas.flatMap((area) => pickupLocations[area] ?? []);
   const iConfirmed = proposal.confirmedBy.includes(user.username);
+  const codeVerified = proposal.codeStatus === "VERIFIED";
+  const codeExpired = proposal.codeStatus === "EXPIRED" || Boolean(!codeVerified && proposal.codeExpiresAt && now >= proposal.codeExpiresAt);
+  const canVerify = proposal.status === "Accepted" && Boolean(proposal.code) && !codeVerified && !codeExpired;
   const participants = [{ id: proposal.senderId, name: proposal.senderName }, { id: proposal.recipientId, name: proposal.recipientName }];
   if (loading) {
     return (
@@ -3397,22 +3440,24 @@ function ExchangeDetailsPage({ proposal, thread, user, now, busy, onBack, onOpen
               <div><div className="mb-3 flex items-center gap-2"><h2 className="text-[13px] font-bold text-[#2a3b53]">{proposal.senderName} offers</h2></div><ExchangeItemList items={proposal.offered} /></div>
               <div><h2 className="mb-3 text-[13px] font-bold text-[#2a3b53]">{proposal.recipientName} gives</h2><ExchangeItemList items={proposal.requested} /></div>
             </div>
-            <p className="mt-5 rounded-xl bg-[#f2f6fc] px-4 py-3 text-[11px] text-[#55708f]">Value difference: <span className="font-bold text-[#175cd3]">${Math.abs(totalValue(proposal.offered) - totalValue(proposal.requested))}</span> (estimates only; the package is accepted or rejected as a whole).</p>
+            <p className="mt-5 rounded-xl bg-[#f2f6fc] px-4 py-3 text-[11px] text-[#55708f]">Value difference: <span className="font-bold text-[#175cd3]">{formatCny(Math.abs(totalValue(proposal.offered) - totalValue(proposal.requested)))}</span> (estimates only; the package is accepted or rejected as a whole).</p>
             {proposal.message && <div className="mt-4 rounded-xl border border-[#e8ecf2] bg-[#fafbfd] px-4 py-3"><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#8490a2]">Message from {proposal.senderName}</p><p className="mt-1 text-[12px] leading-5 text-[#4c5b72]">{proposal.message}</p></div>}
           </section>
           {proposal.status === "Accepted" && (
             <section className={exchangeCard}>
               <h2 className="text-[15px] font-bold text-[#223149]">Meetup and confirmation</h2>
-              <p className="mt-1 text-[11px] text-[#7c8799]">All {proposal.offered.length + proposal.requested.length} products are reserved. Choose a public location, then both participants confirm independently.</p>
-              <label className="mt-4 block text-[12px] font-semibold text-[#34455d]">Public meeting location
+              <p className="mt-1 text-[11px] text-[#7c8799]">All {proposal.offered.length + proposal.requested.length} products are reserved. {backendMode
+                ? "Arrange a public meetup, verify the exchange code, then each participant confirms."
+                : "Choose a public location, then both participants confirm independently."}</p>
+              {!backendMode && <><label className="mt-4 block text-[12px] font-semibold text-[#34455d]">Public meeting location
                 <select value={location} onChange={(event) => setLocation(event.target.value)} disabled={proposal.confirmedBy.length > 0} className={exchangeInput}><option value="">Select a public location</option>{locations.map((item) => <option key={item}>{item}</option>)}</select>
               </label>
               {proposal.confirmedBy.length > 0 && <p className="mt-2 text-[10px] text-[#8490a2]">Location is locked once a participant has confirmed.</p>}
               <button disabled={!location || location === proposal.meetingLocation || proposal.confirmedBy.length > 0 || busy} onClick={() => onSaveLocation(location)} className={`${primaryBtn} mt-3 !h-10 w-full sm:w-auto`}>Save Meeting Location</button>
-              {proposal.meetingLocation && <p className="mt-3 rounded-lg bg-[#f1f6fd] px-3 py-2.5 text-[11px] font-bold text-[#315078]">Meeting at: {proposal.meetingLocation}</p>}
+              {proposal.meetingLocation && <p className="mt-3 rounded-lg bg-[#f1f6fd] px-3 py-2.5 text-[11px] font-bold text-[#315078]">Meeting at: {proposal.meetingLocation}</p>}</>}
               <div className="mt-5 grid gap-3 sm:grid-cols-2">{participants.map((person) => { const done = proposal.confirmedBy.includes(person.id); return <div key={person.id} className={`rounded-xl border p-3 text-[11px] ${done ? "border-[#bfe6d3] bg-[#f1fbf6] text-[#19734f]" : "border-[#e1e7ef] bg-[#fafbfd] text-[#7c8799]"}`}><p className="font-bold">{person.name}{person.id === user.username && " (you)"}</p><p className="mt-0.5">{done ? "Confirmed exchange" : "Awaiting confirmation"}</p></div>; })}</div>
-              <button disabled={iConfirmed || busy} onClick={onConfirm} className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#22805f] text-[12px] font-bold text-white transition hover:bg-[#1c6b50] disabled:cursor-not-allowed disabled:bg-[#aeb9c8]">{busy ? <><Spinner /> Saving…</> : iConfirmed ? "You confirmed. Waiting for the other participant" : "Confirm Exchange Completed"}</button>
-              <button disabled={busy} onClick={onCancelExchange} className="mt-2 h-10 w-full rounded-xl border border-[#e0c8cb] text-[11px] font-bold text-[#a23c47] hover:bg-[#fff5f5] disabled:opacity-60">Cancel Exchange and Release Items</button>
+              <button disabled={iConfirmed || busy || (backendMode && !codeVerified)} onClick={onConfirm} className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#22805f] text-[12px] font-bold text-white transition hover:bg-[#1c6b50] disabled:cursor-not-allowed disabled:bg-[#aeb9c8]">{busy ? <><Spinner /> Saving…</> : iConfirmed ? "You confirmed. Waiting for the other participant" : "Confirm Exchange Completed"}</button>
+              {!backendMode && <button disabled={busy} onClick={onCancelExchange} className="mt-2 h-10 w-full rounded-xl border border-[#e0c8cb] text-[11px] font-bold text-[#a23c47] hover:bg-[#fff5f5] disabled:opacity-60">Cancel Exchange and Release Items</button>}
             </section>
           )}
           {proposal.status === "Completed" && <section className="rounded-[22px] border border-[#bfe6d3] bg-[#f1fbf6] p-6 text-center"><span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-[#dff7ec] text-[#19734f]"><Icon name="check" size={22} /></span><h2 className="mt-3 text-[16px] font-bold text-[#19734f]">Exchange completed</h2><p className="mt-1 text-[12px] text-[#4f7f69]">Both participants confirmed on {proposal.completedAt ? formatDate(proposal.completedAt) : "—"}{proposal.meetingLocation ? ` at ${proposal.meetingLocation}` : ""}.</p>{reviewTarget && (reviewTarget.reviewed
@@ -3420,18 +3465,18 @@ function ExchangeDetailsPage({ proposal, thread, user, now, busy, onBack, onOpen
   : <button onClick={onReview} className="mt-4 h-10 rounded-xl bg-[#175cd3] px-5 text-[11px] font-bold text-white hover:bg-[#124eaf]">Leave a Review for {reviewTarget.name}</button>)}</section>}
         </div>
         <aside className="space-y-4">
-          {(proposal.status === "Accepted" || proposal.status === "Completed") && proposal.code && <section className="rounded-[18px] border border-[#cfe0fa] bg-[#f2f7ff] p-5 text-center"><p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#175cd3]">Exchange code</p><p className="mt-2 font-mono text-[26px] font-bold tracking-[0.12em] text-[#123f84]">{proposal.code}</p><p className="mt-1 text-[10px] leading-4 text-[#6f7e93]">{proposal.codeStatus === "VERIFIED" ? "Code verified. Both participants can now confirm." : "Show this code at the meetup, then verify it once to unlock confirmation."}</p>{proposal.status === "Accepted" && proposal.codeStatus !== "VERIFIED" && <button disabled={busy} onClick={onVerifyCode} className={`${primaryBtn} mt-3 w-full !h-10`}>{busy ? <><Spinner /> Verifying…</> : "Verify Exchange Code"}</button>}</section>}
-          {proposal.status === "Pending" && isRecipient && (
+          {(proposal.status === "Accepted" || proposal.status === "Completed") && proposal.code && <section className="rounded-[18px] border border-[#cfe0fa] bg-[#f2f7ff] p-5 text-center"><p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#175cd3]">Exchange code</p><p className="mt-2 font-mono text-[26px] font-bold tracking-[0.12em] text-[#123f84]">{proposal.code}</p><p className="mt-1 text-[10px] leading-4 text-[#6f7e93]">{codeVerified ? "Code verified. Both participants can now confirm." : codeExpired ? "This exchange code has expired." : "Show this code at the meetup, then verify it once to unlock confirmation."}</p>{canVerify && <button disabled={busy} onClick={onVerifyCode} className={`${primaryBtn} mt-3 w-full !h-10`}>{busy ? <><Spinner /> Verifying…</> : "Verify Exchange Code"}</button>}</section>}
+          {proposal.status === "Pending" && isRecipient && (!backendMode || proposal.canAccept || proposal.canCounter || proposal.canReject) && (
             <section className="rounded-[18px] border border-[#dce5f1] bg-white p-5">
               <h2 className="text-[13px] font-bold text-[#2d405a]">Respond to this proposal</h2>
               <p className="mt-1 text-[10px] leading-4 text-[#7b899c]">Accepting reserves every product on both sides. Packages cannot be partially accepted.</p>
-              <button disabled={busy} onClick={onAccept} className={`${primaryBtn} mt-4 w-full`}>{busy ? <><Spinner /> Working…</> : "Accept Complete Package"}</button>
-              <button disabled={busy} onClick={onCounter} className={`${secondaryBtn} mt-2 w-full`}>Make a Counteroffer</button>
-              {confirmReject ? <div className="mt-2 rounded-xl bg-[#fff5f5] p-3"><p className="text-[11px] font-semibold text-[#a23c47]">Reject this proposal?</p><div className="mt-2 grid grid-cols-2 gap-2"><button onClick={() => setConfirmReject(false)} className="h-9 rounded-lg border border-[#d6dee9] bg-white text-[10px] font-bold text-[#5d6c80]">Keep</button><button disabled={busy} onClick={() => { setConfirmReject(false); onReject(); }} className="h-9 rounded-lg bg-[#a83c47] text-[10px] font-bold text-white">Reject</button></div></div> : <button disabled={busy} onClick={() => setConfirmReject(true)} className="mt-2 h-10 w-full rounded-xl border border-[#e0c8cb] text-[11px] font-bold text-[#a23c47] hover:bg-[#fff5f5]">Reject Proposal</button>}
+              <button disabled={busy || (backendMode && !proposal.canAccept)} onClick={onAccept} className={`${primaryBtn} mt-4 w-full`}>{busy ? <><Spinner /> Working…</> : "Accept Complete Package"}</button>
+              <button disabled={busy || (backendMode && !proposal.canCounter)} onClick={onCounter} className={`${secondaryBtn} mt-2 w-full`}>Make a Counteroffer</button>
+              {confirmReject ? <div className="mt-2 rounded-xl bg-[#fff5f5] p-3"><p className="text-[11px] font-semibold text-[#a23c47]">Reject this proposal?</p><div className="mt-2 grid grid-cols-2 gap-2"><button onClick={() => setConfirmReject(false)} className="h-9 rounded-lg border border-[#d6dee9] bg-white text-[10px] font-bold text-[#5d6c80]">Keep</button><button disabled={busy} onClick={() => { setConfirmReject(false); onReject(); }} className="h-9 rounded-lg bg-[#a83c47] text-[10px] font-bold text-white">Reject</button></div></div> : <button disabled={busy || (backendMode && !proposal.canReject)} onClick={() => setConfirmReject(true)} className="mt-2 h-10 w-full rounded-xl border border-[#e0c8cb] text-[11px] font-bold text-[#a23c47] hover:bg-[#fff5f5]">Reject Proposal</button>}
             </section>
           )}
-          {proposal.status === "Pending" && isSender && <section className="rounded-[18px] border border-[#dce5f1] bg-white p-5"><h2 className="text-[13px] font-bold text-[#2d405a]">Waiting for {proposal.recipientName}</h2><p className="mt-1 text-[10px] leading-4 text-[#7b899c]">You can withdraw this proposal while it is pending.</p><button disabled={busy} onClick={onWithdraw} className="mt-3 h-10 w-full rounded-xl border border-[#e0c8cb] text-[11px] font-bold text-[#a23c47] hover:bg-[#fff5f5]">Withdraw Proposal</button></section>}
-          {proposal.status === "Pending" && <section className="rounded-[18px] border border-dashed border-[#d9c9a4] bg-[#fffbf2] p-5"><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#9a650d]">Prototype testing</p><p className="mt-1 text-[10px] leading-4 text-[#8a7650]">Proposals expire automatically after 72 hours. Use this to skip the wait.</p><button disabled={busy} onClick={onExpireNow} className="mt-3 h-9 w-full rounded-lg border border-[#d9c9a4] bg-white text-[10px] font-bold text-[#7a5a1c] hover:bg-[#fff6e0]">Simulate 72-hour Expiration</button></section>}
+          {proposal.status === "Pending" && isSender && (!backendMode || proposal.canCancel) && <section className="rounded-[18px] border border-[#dce5f1] bg-white p-5"><h2 className="text-[13px] font-bold text-[#2d405a]">Waiting for {proposal.recipientName}</h2><p className="mt-1 text-[10px] leading-4 text-[#7b899c]">You can withdraw this proposal while it is pending.</p><button disabled={busy} onClick={onWithdraw} className="mt-3 h-10 w-full rounded-xl border border-[#e0c8cb] text-[11px] font-bold text-[#a23c47] hover:bg-[#fff5f5]">Withdraw Proposal</button></section>}
+          {!backendMode && proposal.status === "Pending" && <section className="rounded-[18px] border border-dashed border-[#d9c9a4] bg-[#fffbf2] p-5"><p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#9a650d]">Prototype testing</p><p className="mt-1 text-[10px] leading-4 text-[#8a7650]">Proposals expire automatically after 72 hours. Use this to skip the wait.</p><button disabled={busy} onClick={onExpireNow} className="mt-3 h-9 w-full rounded-lg border border-[#d9c9a4] bg-white text-[10px] font-bold text-[#7a5a1c] hover:bg-[#fff6e0]">Simulate 72-hour Expiration</button></section>}
           {thread.length > 1 && <section className="rounded-[18px] border border-[#e1e7ef] bg-white p-5"><h2 className="text-[12px] font-bold text-[#2d405a]">Version history</h2><ul className="mt-3 space-y-2">{thread.map((version) => <li key={version.id}><button onClick={() => onOpen(version.id)} disabled={version.id === proposal.id} className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[10px] ${version.id === proposal.id ? "bg-[#edf4ff] font-bold text-[#175cd3]" : "hover:bg-[#f6f8fb]"}`}><span>v{version.version} · {version.senderName}</span><ExchangeStatusBadge status={version.status} /></button></li>)}</ul></section>}
         </aside>
       </div>
@@ -3474,7 +3519,7 @@ function SellerProfilePage({ seller, sellerId, listings, isOwn, reviews, onOpen,
         </div>
       )}
       <h2 className="mb-4 mt-8 text-[17px] font-bold text-[#1b2940]">Active listings</h2>
-      {listings.length === 0 ? <div className="rounded-2xl border border-dashed border-[#ccd5e2] bg-white px-6 py-10 text-center text-[12px] text-[#7c8799]">No active listings right now.</div> : <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{listings.map((product) => <button key={product.id} onClick={() => onOpen(product.id)} className="overflow-hidden rounded-2xl border border-[#e2e7ef] bg-white text-left transition hover:-translate-y-1 hover:shadow-[0_14px_30px_rgba(31,48,77,.11)]"><img src={product.image} alt={product.alt} className="h-40 w-full object-cover" /><div className="p-4"><p className="text-[13px] font-semibold text-[#1d293d]">{product.title}</p><p className="mt-1 text-[16px] font-bold text-[#175cd3]">${product.price}</p><p className="mt-1 text-[10px] text-[#7b8799]">{product.location}</p></div></button>)}</div>}
+      {listings.length === 0 ? <div className="rounded-2xl border border-dashed border-[#ccd5e2] bg-white px-6 py-10 text-center text-[12px] text-[#7c8799]">No active listings right now.</div> : <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{listings.map((product) => <button key={product.id} onClick={() => onOpen(product.id)} className="overflow-hidden rounded-2xl border border-[#e2e7ef] bg-white text-left transition hover:-translate-y-1 hover:shadow-[0_14px_30px_rgba(31,48,77,.11)]"><img src={product.image} alt={product.alt} className="h-40 w-full object-cover" /><div className="p-4"><p className="text-[13px] font-semibold text-[#1d293d]">{product.title}</p><p className="mt-1 text-[16px] font-bold text-[#175cd3]">{formatCny(product.price)}</p><p className="mt-1 text-[10px] text-[#7b8799]">{product.location}</p></div></button>)}</div>}
     </main>
   );
 }
@@ -3559,7 +3604,7 @@ function ProductDetails({
               <span className="text-[12px] text-[#8691a2]">Listed {product.posted}</span>
             </div>
             <h1 className="mt-5 text-[30px] font-bold leading-[1.2] tracking-[-0.8px] text-[#17233a]">{product.title}</h1>
-            <p className="mt-4 text-[34px] font-bold tracking-[-1px] text-[#175cd3]">${product.price}</p>
+            <p className="mt-4 text-[34px] font-bold tracking-[-1px] text-[#175cd3]">{formatCny(product.price)}</p>
 
             <div className="mt-6 grid grid-cols-2 gap-3">
               <div className="rounded-xl border border-[#e8ecf2] bg-[#fafbfd] p-3.5">
@@ -3685,11 +3730,14 @@ export default function App() {
   const [user, setUser] = useState<User | null>(() => {
     try {
       const stored = window.localStorage.getItem("campushub-user");
-      return stored ? withExchangePreferences(JSON.parse(stored)) : null;
+      const saved: User | null = stored ? JSON.parse(stored) : null;
+      return saved && !saved.id ? withExchangePreferences(saved) : null;
     } catch {
       return null;
     }
   });
+  const sessionId = useRef(user?.id);
+  useEffect(() => { sessionId.current = user?.id; }, [user?.id]);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [userListings, setUserListings] = useState<Product[]>(() => {
@@ -3752,6 +3800,7 @@ export default function App() {
   const [reportingProduct, setReportingProduct] = useState<Product | null>(null);
   const [notifications, setNotifications] = useState<ExchangeNotification[]>(() => readStored("campushub-exchange-notifications", []));
   const [selectedExchangeId, setSelectedExchangeId] = useState<string | null>(null);
+  const [submittedExchangeReviews, setSubmittedExchangeReviews] = useState<Record<string, boolean>>({});
   const [exchangeBusy, setExchangeBusy] = useState(false);
   const [packagesFromProposal, setPackagesFromProposal] = useState(false);
   const [refArea, setRefArea] = useState("Central Campus");
@@ -3817,9 +3866,10 @@ export default function App() {
     }
   }, [navigationHash]);
 
-  const isAdmin = user?.username === adminUser.username;
+  const isAdmin = apiReady ? user?.role === "ADMIN" : user?.username === adminUser.username;
   const zoneLabel = useMemo<ZoneLabelResolver>(() => makeZoneLabel(apiZones), [apiZones]);
   const allProducts = (apiReady ? apiListings : [...products, ...userListings]).map((product) => {
+    if (apiReady) return product;
     const removed = productMod.removedIds.includes(product.id);
     const stripped = productMod.imagesStrippedIds.includes(product.id);
     if (!removed && !stripped) return product;
@@ -3864,7 +3914,12 @@ export default function App() {
     } : product.seller;
     return { ...product, seller, quantity: getAvailableStock(product.id) };
   });
-  const selectedProduct = marketProducts.find((product) => product.id === selectedProductId) ?? null;
+  const productDetail = useRemote(() => api.items.detail(selectedProductId!),
+    apiReady && selectedProductId ? `${user?.id ?? "guest"}:${selectedProductId}` : null);
+  // List refreshes can replace cached items with summaries that omit the description and gallery.
+  const selectedProduct = productDetail.data
+    ? apiItemDetailToProduct(productDetail.data, user, zoneLabel)
+    : marketProducts.find((product) => product.id === selectedProductId) ?? null;
   const editingProduct = allProducts.find((product) => product.id === editingProductId);
   const myListings = user ? allProducts.filter((product) => product.ownerId === user.username) : [];
   const cartLines = cart.flatMap((item) => {
@@ -3872,6 +3927,13 @@ export default function App() {
     return product ? [{ product, quantity: item.quantity }] : [];
   });
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) ?? null;
+  const orderDetail = useRemote(() => api.orders.detail(Number(selectedOrderId)), apiReady && user?.id && view === "order-details" && /^\d+$/.test(selectedOrderId ?? "") ? `${user.id}:${selectedOrderId}` : null);
+
+  useEffect(() => {
+    if (!orderDetail.data || !user?.id) return;
+    const mapped = apiOrderToUi(orderDetail.data, user, zoneLabel);
+    setOrders((current) => [...current.filter((order) => order.id !== mapped.id), mapped]);
+  }, [orderDetail.data, user, zoneLabel]);
 
   // -------------------------------------------------------------------------
   // 切片三联调：数据拉取与状态同步
@@ -3889,35 +3951,40 @@ export default function App() {
 
   const refreshListings = async (currentUser: User | null = user) => {
     if (!apiReady) return;
-    const page = await api.items.list(0, 100);
-    const own = currentUser?.id ? await api.items.mine(0, 100).catch(() => null) : null;
-    const merged = new Map<number, api.ItemSummary>();
-    page.items.forEach((item) => merged.set(item.id, item));
-    (own?.items ?? []).forEach((item) => merged.set(item.id, item));
-    setApiListings([...merged.values()].map((item) => apiItemToProduct(item, currentUser, zoneLabel)));
+    refreshMarket((value) => value + 1);
+    if (!currentUser?.id) return;
+    const own = await api.items.mine(0, 100);
+    if (sessionId.current !== currentUser.id) return;
+    setApiListings((previous) => {
+      const byId = new Map(previous.map((item) => [item.id, item]));
+      own.items.forEach((item) => byId.set(item.id, apiItemToProduct(item, currentUser, zoneLabel)));
+      return [...byId.values()];
+    });
   };
 
   const refreshCart = async () => {
     if (!apiReady || !user) return;
     const view = await api.cart.get();
+    if (sessionId.current !== user.id) return;
     const entries = (view.groups ?? []).flatMap((group) => group.items ?? []);
     upsertApiProducts(entries.map((entry) => entry.item));
     const nextCart: CartItem[] = entries.map((entry) => ({ productId: entry.itemId, quantity: entry.quantity, cartItemId: entry.id }));
     setCart(nextCart);
-    try { window.localStorage.setItem("campushub-cart", JSON.stringify(nextCart)); } catch { /* session only */ }
   };
 
   const refreshOrders = async () => {
-    if (!apiReady || !user) return;
-    const page = await api.orders.list(0, 100);
-    const details = await Promise.all(page.items.map((summary) => api.orders.detail(summary.id).catch(() => null)));
-    setOrders(details.filter((detail): detail is api.OrderDetail => Boolean(detail)).map((detail) => apiOrderToUi(detail, user, zoneLabel)));
+    if (!apiReady || !user?.id || !/^\d+$/.test(selectedOrderId ?? "")) return;
+    const detail = await api.orders.detail(Number(selectedOrderId));
+    if (sessionId.current !== user.id) return;
+    const mapped = apiOrderToUi(detail, user, zoneLabel);
+    setOrders((current) => [...current.filter((order) => order.id !== mapped.id), mapped]);
   };
 
   const refreshPackages = async () => {
     if (!apiReady || !user) return;
     const page = await api.swap.listBundles(0, 100);
     const details = await Promise.all(page.items.map((summary) => api.swap.getBundle(summary.id).catch(() => null)));
+    if (sessionId.current !== user.id) return;
     const valid = details.filter((detail): detail is api.SwapBundleDetail => Boolean(detail));
     setPackages(valid.map((detail) => apiBundleToPackage(detail, user.username)));
     upsertApiProducts(valid.flatMap((detail) => (detail.items ?? []).map((item) => item.item)));
@@ -3927,6 +3994,7 @@ export default function App() {
     if (!apiReady || !user) return;
     const page = await api.swap.listProposals(0, 100);
     const details = await Promise.all(page.items.map((summary) => api.swap.getProposal(summary.id).catch(() => null)));
+    if (sessionId.current !== user.id) return;
     const valid = details.filter((detail): detail is api.SwapProposalDetail => Boolean(detail));
     setProposals((current) => valid.map((detail) => {
       const mapped = apiProposalToUi(detail, user, zoneLabel);
@@ -3939,8 +4007,18 @@ export default function App() {
   };
 
   const refreshSlice3 = async () => {
-    await Promise.all([refreshCart(), refreshOrders(), refreshPackages(), refreshProposals()]);
+    await Promise.all([refreshCart(), refreshPackages(), refreshProposals()]);
   };
+
+  useEffect(() => {
+    const expired = () => {
+      setUser(null);
+      setView("login");
+      showNotice("Your session expired. Please log in again.");
+    };
+    window.addEventListener(api.SESSION_EXPIRED_EVENT, expired);
+    return () => window.removeEventListener(api.SESSION_EXPIRED_EVENT, expired);
+  }, []);
 
   const handleApiError = (error: unknown, fallback: string) => {
     if (error instanceof api.ApiError && error.status === 401) {
@@ -3962,20 +4040,25 @@ export default function App() {
           api.dictionary.itemConditions(),
         ]);
         if (cancelled) return;
+        if (!Array.isArray(zones) || !Array.isArray(categories) || !Array.isArray(conditions)) throw new Error("Invalid CampusHub dictionary response");
         setApiZones(zones);
         setApiCategories(categories);
         setApiConditions(conditions);
+        setUser(null);
+        setCart([]);
+        setOrders([]);
+        setPackages([]);
+        setProposals([]);
         setApiReady(true);
         setApiFailed(false);
-        const resolver = makeZoneLabel(zones);
-        const page = await api.items.list(0, 100).catch(() => null);
-        if (!cancelled && page) setApiListings(page.items.map((item) => apiItemToProduct(item, null, resolver)));
         if (api.getToken()) {
           try {
             const me = await api.auth.me();
             if (!cancelled) setUser(apiUserToUi(me));
-          } catch {
-            api.setToken(null);
+          } catch (error) {
+            if (!cancelled && (!(error instanceof api.ApiError) || error.status !== 401)) {
+              showNotice("Could not restore your account session. Please log in again.");
+            }
           }
         }
       } catch {
@@ -4003,21 +4086,15 @@ export default function App() {
   }, [apiReady, user?.id, pendingAction]);
 
   useEffect(() => {
-    if (!apiReady || !selectedProductId) return;
-    let cancelled = false;
-    const resolver = makeZoneLabel(apiZones);
-    api.items.detail(selectedProductId)
-      .then((detail) => {
-        if (cancelled) return;
-        setApiListings((current) => {
-          const mapped = apiItemDetailToProduct(detail, user, resolver);
-          const exists = current.some((product) => product.id === detail.id);
-          return exists ? current.map((product) => product.id === detail.id ? mapped : product) : [...current, mapped];
-        });
-      })
-      .catch(() => { /* 详情拉取失败时保留列表快照 */ });
-    return () => { cancelled = true; };
-  }, [apiReady, selectedProductId, apiZones, user?.id]);
+    if (!productDetail.data) return;
+    const mapped = apiItemDetailToProduct(productDetail.data, user, zoneLabel);
+    setApiListings((current) => [
+      ...current.filter((product) => product.id !== mapped.id),
+      mapped,
+    ]);
+    // The detail request is keyed by product ID and viewer identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productDetail.data]);
 
   useEffect(() => {
     if (!apiReady || !selectedOrder?.tradeZoneId) return;
@@ -4033,7 +4110,9 @@ export default function App() {
   const blockReason = (product: Product) => product.status === "Removed" ? "Removed by moderation" : product.status === "Delisted" ? "Delisted" : (!apiReady && product.quantity < 1) ? "Reserved or unavailable" : "";
   const myPackages = user ? packages.filter((pkg) => pkg.ownerId === user.username) : [];
   const myNotifications = user ? notifications.filter((note) => note.userId === user.username) : [];
-  const unreadCount = myNotifications.filter((note) => !note.read).length;
+  const [notificationRevision, refreshNotifications] = useState(0);
+  const unread = useRemote(() => api.notifications.unreadCount(), apiReady && user?.id ? `${user.id}:${notificationRevision}` : null, 30000);
+  const unreadCount = apiReady ? (unread.data?.unreadCount ?? 0) : myNotifications.filter((note) => !note.read).length;
   const selectedExchange = proposals.find((proposal) => proposal.id === selectedExchangeId) ?? null;
   const viewedSeller = viewedSellerName ? marketProducts.find((product) => product.seller.name === viewedSellerName) ?? null : null;
   const matchedItems = selectedProduct && user && user.exchangePreferences.matchNotifications && selectedProduct.ownerId !== user.username && selectedProduct.seller.exchangeEnabled !== false
@@ -4042,9 +4121,51 @@ export default function App() {
   const selectedDistance = selectedProduct ? areaDistance(refArea, selectedProduct.location) : 0;
   const distanceLabel = selectedDistance === 0 ? `Same area as ${refArea}` : `${formatDistance(selectedDistance)} from ${refArea}`;
   const selectedSellerId = selectedProduct ? (selectedProduct.ownerId ?? slugId(selectedProduct.seller.name)) : null;
-  const selectedSellerReputation = selectedSellerId ? computeReputation(reviews, selectedSellerId) : null;
+  const selectedSellerReputation = !apiReady && selectedSellerId ? computeReputation(reviews, selectedSellerId) : null;
+
+  const [marketRevision, refreshMarket] = useState(0);
+  const [listingPosition, setListingPosition] = useState<{ owner: number; page: number } | null>(null);
+  const listingPage = listingPosition && listingPosition.owner === user?.id ? listingPosition.page : 0;
+  const listingResults = useRemote(() => api.items.mine(listingPage, 20),
+    apiReady && user?.id && view === "my-listings" ? `${user.id}:${listingPage}:${marketRevision}` : null);
+
+  useEffect(() => {
+    if (listingResults.data) upsertApiProducts(listingResults.data.items);
+    // The snapshot changes when the authenticated seller, page, or inventory changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listingResults.data]);
+  const [marketPosition, setMarketPosition] = useState({ filter: "", page: 0 });
+  const categoryId = apiCategories.find((category) => (API_CATEGORY_LABELS[category.name] ?? category.name) === activeCategory)?.id;
+  const tradeZoneId = apiZones.find((zone) => zoneLabel(zone.id, zone.name) === campus)?.id;
+  const distanceMode = sort === "Nearest distance" || maxDistance !== "Any distance";
+  const marketFilter = JSON.stringify([categoryId, tradeZoneId, query.trim(), sort, refArea, maxDistance]);
+  const marketPage = marketPosition.filter === marketFilter ? marketPosition.page : 0;
+  const market = useRemote(async () => {
+    const filters = {
+      keyword: query.trim(), categoryId, tradeZoneId,
+      sort: sort === "Price: low to high" ? "estimated_price,asc" : sort === "Price: high to low" ? "estimated_price,desc" : undefined,
+    };
+    const pageSize = 20;
+    if (!distanceMode) return api.items.list(marketPage, pageSize, filters);
+    // The API has no distance predicate. Apply the existing campus distance model to the matching catalogue.
+    const first = await api.items.list(0, 100, filters);
+    const rows = [...first.items];
+    for (let page = 1; page * first.size < first.total; page += 1) {
+      rows.push(...(await api.items.list(page, first.size, filters)).items);
+    }
+    const distance = (item: api.ItemSummary) => areaDistance(refArea, zoneLabel(item.tradeZoneId, item.tradeZoneName));
+    const matching = rows.filter((item) => distance(item) <= (distanceRanges[maxDistance] ?? Infinity));
+    if (sort === "Nearest distance") matching.sort((a, b) => distance(a) - distance(b));
+    return { items: matching.slice(marketPage * pageSize, (marketPage + 1) * pageSize), total: matching.length, page: marketPage, size: pageSize };
+  }, apiReady ? `${marketFilter}:${marketPage}:${marketRevision}` : null);
+
+  useEffect(() => {
+    if (!market.data) return;
+    upsertApiProducts(market.data.items);
+  }, [market.data, user?.id]);
 
   const visibleProducts = useMemo(() => {
+    if (apiReady) return (market.data?.items ?? []).map((item) => apiItemToProduct(item, user, zoneLabel));
     let result = marketProducts.filter((product) => {
       if (product.status === "Delisted" || product.status === "Removed") return false;
       const matchesCategory = activeCategory === "All items" || product.category === activeCategory;
@@ -4058,7 +4179,7 @@ export default function App() {
     if (sort === "Price: low to high") result = [...result].sort((a, b) => a.price - b.price);
     if (sort === "Price: high to low") result = [...result].sort((a, b) => b.price - a.price);
     return result;
-  }, [activeCategory, campus, query, sort, userListings, orders, proposals, accounts, refArea, maxDistance, productMod]);
+  }, [apiReady, market.data, marketProducts, user, zoneLabel, activeCategory, campus, query, sort, refArea, maxDistance]);
 
   const categoryCounts: Record<string, number> = { "All items": 0 };
   marketProducts.forEach((product) => {
@@ -4095,28 +4216,30 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [apiReady]);
 
-  useEffect(() => { try { window.localStorage.setItem("campushub-exchange-packages", JSON.stringify(packages)); } catch { /* session only */ } }, [packages]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-exchanges-v2", JSON.stringify(proposals)); } catch { /* session only */ } }, [proposals]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-exchange-notifications", JSON.stringify(notifications)); } catch { /* session only */ } }, [notifications]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-reviews", JSON.stringify(reviews)); } catch { /* session only */ } }, [reviews]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-bans", JSON.stringify(bans)); } catch { /* session only */ } }, [bans]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-reports", JSON.stringify(reports)); } catch { /* session only */ } }, [reports]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-appeals", JSON.stringify(appeals)); } catch { /* session only */ } }, [appeals]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-audit", JSON.stringify(auditLog)); } catch { /* session only */ } }, [auditLog]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-product-moderation", JSON.stringify(productMod)); } catch { /* session only */ } }, [productMod]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-exchange-packages", JSON.stringify(packages)); } catch { /* session only */ } }, [apiReady, packages]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-exchanges-v2", JSON.stringify(proposals)); } catch { /* session only */ } }, [apiReady, proposals]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-exchange-notifications", JSON.stringify(notifications)); } catch { /* session only */ } }, [apiReady, notifications]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-reviews", JSON.stringify(reviews)); } catch { /* session only */ } }, [apiReady, reviews]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-bans", JSON.stringify(bans)); } catch { /* session only */ } }, [apiReady, bans]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-reports", JSON.stringify(reports)); } catch { /* session only */ } }, [apiReady, reports]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-appeals", JSON.stringify(appeals)); } catch { /* session only */ } }, [apiReady, appeals]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-audit", JSON.stringify(auditLog)); } catch { /* session only */ } }, [apiReady, auditLog]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-product-moderation", JSON.stringify(productMod)); } catch { /* session only */ } }, [apiReady, productMod]);
 
   useEffect(() => {
+    if (apiReady) return;
     const expiring = bans.filter((ban) => ban.status === "Active" && ban.expiresAt <= now);
     if (!expiring.length) return;
     const ids = new Set(expiring.map((ban) => ban.id));
     setBans((current) => current.map((ban) => ids.has(ban.id) ? { ...ban, status: "Expired" as BanStatus } : ban));
     setAuditLog((current) => [...expiring.map((ban) => ({ id: newId("AU"), type: "ban-expired" as AuditType, actorId: "system", actorName: "System", targetLabel: ban.userName, reason: `Ban ${ban.id} expired automatically.`, createdAt: Date.now() })), ...current].slice(0, 120));
     expiring.forEach((ban) => addNotes([{ userId: ban.userId, message: `Your suspension (${ban.id}) has expired. Full access restored.` }]));
-  }, [now, bans]);
-  useEffect(() => { try { window.localStorage.setItem("campushub-accounts", JSON.stringify(accounts)); } catch { /* session only */ } }, [accounts]);
-  useEffect(() => { if (user) setAccounts((current) => current[user.username] === user ? current : { ...current, [user.username]: user }); }, [user]);
+  }, [apiReady, now, bans]);
+  useEffect(() => { if (apiReady) return; try { window.localStorage.setItem("campushub-accounts", JSON.stringify(accounts)); } catch { /* session only */ } }, [apiReady, accounts]);
+  useEffect(() => { if (!apiReady && user) setAccounts((current) => current[user.username] === user ? current : { ...current, [user.username]: user }); }, [apiReady, user]);
   useEffect(() => { if (user?.tradingAreas[0]) setRefArea(user.tradingAreas[0]); }, [user?.username]);
   useEffect(() => {
+    if (apiReady) return;
     const expired = proposals.filter((proposal) => proposal.status === "Pending" && proposal.expiresAt <= now);
     if (!expired.length) return;
     const ids = new Set(expired.map((proposal) => proposal.id));
@@ -4125,14 +4248,14 @@ export default function App() {
       { id: newId(`NA${index}`), userId: proposal.senderId, message: `Your proposal for ${proposal.requested[0]?.title} expired after 72 hours.`, proposalId: proposal.id, createdAt: Date.now(), read: false },
       { id: newId(`NB${index}`), userId: proposal.recipientId, message: `The proposal from ${proposal.senderName} expired.`, proposalId: proposal.id, createdAt: Date.now(), read: false },
     ]), ...current]);
-  }, [now, proposals]);
+  }, [apiReady, now, proposals]);
 
   useEffect(() => {
-    if (!user || !selectedProduct || !user.exchangePreferences.matchNotifications || !matchedItems.length) return;
+    if (apiReady || !user || !selectedProduct || !user.exchangePreferences.matchNotifications || !matchedItems.length) return;
     const marker = `(#${selectedProduct.id})`;
     const message = `Potential exchange match on "${selectedProduct.title}" ${marker}: ${selectedProduct.seller.name} may be interested in ${matchedItems.map((item) => item.title).join(", ")}.`;
     setNotifications((current) => current.some((note) => note.userId === user.username && note.message.includes(marker)) ? current : [{ id: newId("NM"), userId: user.username, message, createdAt: Date.now(), read: false }, ...current]);
-  }, [selectedProductId, user?.username, matchedItems.length]);
+  }, [apiReady, selectedProductId, user?.username, matchedItems.length]);
 
   const showNotice = (message: string) => {
     setNotice(message);
@@ -4141,6 +4264,7 @@ export default function App() {
 
   const persistCart = (nextCart: CartItem[]) => {
     setCart(nextCart);
+    if (apiReady) return;
     try {
       window.localStorage.setItem("campushub-cart", JSON.stringify(nextCart));
     } catch {
@@ -4150,6 +4274,7 @@ export default function App() {
 
   const persistOrders = (nextOrders: Order[]) => {
     setOrders(nextOrders);
+    if (apiReady) return;
     try {
       window.localStorage.setItem("campushub-orders", JSON.stringify(nextOrders));
     } catch {
@@ -4551,8 +4676,9 @@ export default function App() {
           return;
         }
         try {
+          const occupied = editingProduct?.apiStatus === "RESERVED" || editingProduct?.apiStatus === "SWAPPING";
           const userZoneIds = user.tradeZoneIds ?? [];
-          if (!userZoneIds.includes(zone.id)) {
+          if (!occupied && !userZoneIds.includes(zone.id)) {
             const me = await api.user.setTradeZones([zone.id, ...userZoneIds].slice(0, 5));
             setUser(apiUserToUi(me));
           }
@@ -4581,12 +4707,16 @@ export default function App() {
           const detail = editingProduct
             ? await api.items.update(
                 editingProduct.id,
-                { ...payload, version: editingProduct.version ?? (await api.items.detail(editingProduct.id)).version ?? 1 },
+                {
+                  ...(occupied ? { description: payload.description, imageUrls } : payload),
+                  version: editingProduct.version ?? (await api.items.detail(editingProduct.id)).version,
+                },
                 api.newIdempotencyKey(),
               )
             : await api.items.create(payload, api.newIdempotencyKey());
           await refreshListings(user);
           setSelectedProductId(detail.id);
+          productDetail.reload();
           setEditingProductId(null);
           setActiveImage(0);
           setView("marketplace");
@@ -4674,9 +4804,25 @@ export default function App() {
       showNotice("You can only edit your own listings.");
       return;
     }
-    setEditingProductId(id);
-    setView("listing-form");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    const showEditor = () => {
+      setEditingProductId(id);
+      setView("listing-form");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+    if (!apiReady) {
+      showEditor();
+      return;
+    }
+    void api.items.detail(id).then((detail) => {
+      if (sessionId.current !== user.id) return;
+      if (detail.status === "SOLD" || detail.status === "BANNED") {
+        showNotice("This item can no longer be edited.");
+        return;
+      }
+      const current = apiItemDetailToProduct(detail, user, zoneLabel);
+      setApiListings((items) => [...items.filter((item) => item.id !== id), current]);
+      showEditor();
+    }).catch((error) => handleApiError(error, "无法加载商品编辑资料"));
   };
 
   const toggleListingStatus = (product: Product) => {
@@ -4721,6 +4867,7 @@ export default function App() {
 
   const saveSession = (nextUser: User) => {
     setUser(nextUser);
+    if (nextUser.id) return;
     try {
       window.localStorage.setItem("campushub-user", JSON.stringify(nextUser));
     } catch {
@@ -4740,29 +4887,33 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleLogin = async (identifier: string, password: string): Promise<boolean> => {
+  const handleLogin = async (identifier: string, password: string): Promise<string | null> => {
     if (apiReady) {
+      let loginToken: string | undefined;
       try {
         const result = await api.auth.login(identifier, password);
-        api.setToken(result.accessToken);
+        loginToken = result.accessToken;
+        api.setToken(loginToken);
         const me = await api.auth.me();
         const nextUser = apiUserToUi(me);
         finishAuthentication(nextUser, `Welcome back, ${nextUser.nickname}.`);
-        return true;
+        return null;
       } catch (error) {
-        showNotice(apiErrorText(error, "登录失败"));
-        return false;
+        if (loginToken && loginToken === api.getToken()) api.setToken(null);
+        if (error instanceof api.ApiError) {
+          if (error.code === "AUTH_INVALID_CREDENTIALS" || (!loginToken && error.status === 401)) return "Incorrect username or password.";
+          if (error.status === 401) return "Your session expired. Please log in again.";
+          if (error.status < 500) return error.message;
+        }
+        return "Cannot connect to the CampusHub server. Try again shortly.";
       }
     }
     const normalized = identifier.toLowerCase();
     const validIdentifier = normalized === demoUser.email || normalized === demoUser.username;
-    if (!validIdentifier || password !== "campus123") return false;
-    if (activeBanFor(demoUser.username)) {
-      showNotice("This account is suspended. Contact support or submit an appeal.");
-      return false;
-    }
+    if (!validIdentifier || password !== "campus123") return "Those credentials do not match our demo account. Check the details below and try again.";
+    if (activeBanFor(demoUser.username)) return "This account is suspended. Contact support or submit an appeal.";
     finishAuthentication(accounts[demoUser.username] ?? demoUser, `Welcome back, ${demoUser.nickname}.`);
-    return true;
+    return null;
   };
 
   const handleRegistration = async (form: { username: string; email: string; password: string; nickname: string }): Promise<string | null> => {
@@ -4838,7 +4989,7 @@ export default function App() {
     return {
       id: otherId,
       name: otherName,
-      reviewed: reviews.some((review) => review.transactionType === "exchange" && review.transactionId === proposal.id && review.reviewerId === user.username && review.recipientId === otherId),
+      reviewed: apiReady ? Boolean(submittedExchangeReviews[`${user.id}:${proposal.id}`]) : reviews.some((review) => review.transactionType === "exchange" && review.transactionId === proposal.id && review.reviewerId === user.username && review.recipientId === otherId),
     };
   };
 
@@ -4857,7 +5008,7 @@ export default function App() {
       return {
         ...base,
         title: `Order ${order.id} · ${order.status}`,
-        totalLabel: `Order total $${order.total.toFixed(2)}`,
+        totalLabel: `Order total ${formatCny(order.total)}`,
         items: order.items.map((item) => ({ image: item.image, title: item.title, detail: `${item.condition} · × ${item.quantity}` })),
       };
     }
@@ -4866,10 +5017,10 @@ export default function App() {
     return {
       ...base,
       title: `Exchange ${exchange.id} · ${exchange.status}`,
-      totalLabel: `Est. $${totalValue(exchange.offered)} offered ↔ $${totalValue(exchange.requested)} requested`,
+      totalLabel: `Est. ${formatCny(totalValue(exchange.offered))} offered ↔ ${formatCny(totalValue(exchange.requested))} requested`,
       items: [
-        ...exchange.offered.map((item) => ({ image: item.image, title: item.title, detail: `Offered · est. $${item.value}` })),
-        ...exchange.requested.map((item) => ({ image: item.image, title: item.title, detail: `Requested · est. $${item.value}` })),
+        ...exchange.offered.map((item) => ({ image: item.image, title: item.title, detail: `Offered · est. ${formatCny(item.value)}` })),
+        ...exchange.requested.map((item) => ({ image: item.image, title: item.title, detail: `Requested · est. ${formatCny(item.value)}` })),
       ],
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4880,36 +5031,27 @@ export default function App() {
     if (reviewTarget.counterpartyId === user.username) return "You cannot review yourself.";
     if (!rating) return "Select a star rating before submitting.";
     if (apiReady && reviewTarget.transactionType === "order") {
-      return "订单评价接口属于切片四，当前后端模式暂不支持；交换评价可正常提交。";
+      setReviewTarget(null);
+      setView("order-details");
+      return "";
     }
     const duplicate = reviews.some((review) => review.transactionType === reviewTarget.transactionType && review.transactionId === reviewTarget.transactionId && review.reviewerId === user.username);
-    if (duplicate) return "You have already submitted a review for this transaction.";
+    if (!apiReady && duplicate) return "You have already submitted a review for this transaction.";
     if (apiReady && reviewTarget.transactionType === "exchange") {
       const content = [tags.join(", "), feedback.trim()].filter(Boolean).join(" — ");
       try {
         await api.swap.createReview(Number(reviewTarget.transactionId), { rating, content }, api.newIdempotencyKey());
         await refreshProposals();
-        setReviews((current) => [{
-          id: newId("RV"),
-          transactionType: "exchange",
-          transactionId: reviewTarget.transactionId,
-          reviewerId: user.username,
-          reviewerName: user.nickname,
-          reviewerAvatar: user.avatar,
-          recipientId: reviewTarget.counterpartyId,
-          recipientName: reviewTarget.counterpartyName,
-          recipientAvatar: avatarFor(reviewTarget.counterpartyId),
-          rating,
-          tags,
-          feedback: feedback.trim(),
-          createdAt: Date.now(),
-        }, ...current]);
+        setSubmittedExchangeReviews((current) => ({ ...current, [`${user.id}:${reviewTarget.transactionId}`]: true }));
         setReviewTarget(null);
         setView("exchange-details");
         window.scrollTo({ top: 0 });
         showNotice("Review submitted to the backend. Thank you for your feedback.");
         return "";
       } catch (error) {
+        if (error instanceof api.ApiError && error.code === "REVIEW_ALREADY_SUBMITTED") {
+          setSubmittedExchangeReviews((current) => ({ ...current, [`${user.id}:${reviewTarget.transactionId}`]: true }));
+        }
         return apiErrorText(error, "提交交换评价失败");
       }
     }
@@ -4938,7 +5080,7 @@ export default function App() {
   };
 
   const activeBanFor = (userId?: string | null): BanRecord | null => {
-    if (!userId) return null;
+    if (apiReady || !userId) return null;
     return bans.find((ban) => ban.userId === userId && ban.status === "Active" && ban.expiresAt > Date.now()) ?? null;
   };
   const currentBan = activeBanFor(user?.username);
@@ -5041,7 +5183,22 @@ export default function App() {
     return "";
   };
 
-  const submitProductReport = (reason: string, details: string): string => {
+  const reportKey = useRef<{ signature: string; key: string }>(null);
+  const submitProductReport = async (reason: string, details: string): Promise<string> => {
+    if (apiReady && user?.id && reportingProduct) {
+      const body = { reason: reason as api.ReportReason, detail: details.trim() || undefined };
+      const signature = JSON.stringify([user.id, reportingProduct.id, body]);
+      if (reportKey.current?.signature !== signature) reportKey.current = { signature, key: api.newIdempotencyKey() };
+      try {
+        await api.reports.create(reportingProduct.id, body, reportKey.current.key);
+        reportKey.current = null;
+        setReportingProduct(null);
+        setView("my-reports");
+        showNotice("Report submitted.");
+        return "";
+      } catch (error) { return apiErrorText(error, "Could not submit the report"); }
+    }
+    if (apiReady) return "Please log in to report a product.";
     if (!user || !reportingProduct) return "Log in to report a product.";
     if (reportingProduct.ownerId === user.username) return "You cannot report your own listing.";
     if (reports.some((item) => item.productId === reportingProduct.id && item.reporterId === user.username && item.status === "Pending")) return "You already have a pending report for this product.";
@@ -5374,6 +5531,10 @@ export default function App() {
   };
 
   const saveMeetingLocation = (id: string, location: string) => {
+    if (apiReady) {
+      showNotice("The exchange API provides a trading area. Arrange a meeting point with the other participant.");
+      return;
+    }
     const proposal = proposals.find((item) => item.id === id);
     if (!proposal || !user || proposal.status !== "Accepted" || proposal.confirmedBy.length > 0) return;
     updateProposal(id, { meetingLocation: location });
@@ -5547,6 +5708,14 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  if (!apiReady && (!apiFailed || api.getToken())) {
+    return (
+      <main className="mx-auto max-w-[680px] px-4 py-12">
+        <RequestState loading={!apiFailed} error={apiFailed ? "CampusHub could not connect to the server. Reload to try again." : undefined} retry={() => window.location.reload()} />
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f7f9fc] text-[#14213d]">
       <header className="sticky top-0 z-40 border-b border-[#e6ebf2] bg-white/95 backdrop-blur">
@@ -5561,7 +5730,7 @@ export default function App() {
             title={apiReady ? "已连接后端 /api/v1（认证 + 商品 + 切片三）" : "后端未连接，使用本地演示数据"}
             className={`hidden shrink-0 rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.08em] sm:inline ${apiReady ? "border-[#bfe6d3] bg-[#f1fbf6] text-[#19734f]" : "border-[#dfe5ed] bg-[#f7f9fc] text-[#8490a2]"}`}
           >
-            {apiReady ? "Slice 3 API" : "Demo data"}
+            {apiReady ? "Backend API" : "Demo data"}
           </span>
 
           <div className="relative order-3 w-full lg:order-none lg:max-w-[560px] lg:flex-1">
@@ -5580,10 +5749,11 @@ export default function App() {
           </div>
 
           <nav className="ml-auto flex items-center gap-1 text-[14px] font-medium">
+            {apiReady && user?.id && <button onClick={() => setView("notifications")} className="rounded-lg px-3 py-2 font-bold text-[#175cd3] hover:bg-[#f4f7fb]">Notifications{unreadCount > 0 ? ` (${unreadCount})` : ""}</button>}
             {isAdmin && <button onClick={() => { setView("admin"); window.scrollTo({ top: 0 }); }} className="hidden rounded-lg px-4 py-2.5 font-bold text-[#175cd3] transition hover:bg-[#f4f7fb] sm:block">Admin Dashboard</button>}
             {!isAdmin && (<>
             <button onClick={requestCreateListing} className="hidden rounded-lg px-4 py-2.5 text-[#3d4a60] transition hover:bg-[#f4f7fb] hover:text-[#175cd3] sm:block">Sell an item</button>
-            <button onClick={openExchanges} className="relative hidden rounded-lg px-4 py-2.5 text-[#3d4a60] transition hover:bg-[#f4f7fb] hover:text-[#175cd3] md:block">My exchanges{unreadCount > 0 && <span className="ml-1.5 inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#175cd3] px-1 text-[10px] font-bold text-white">{unreadCount}</span>}</button>
+            <button onClick={openExchanges} className="relative hidden rounded-lg px-4 py-2.5 text-[#3d4a60] transition hover:bg-[#f4f7fb] hover:text-[#175cd3] md:block">My exchanges{!apiReady && unreadCount > 0 && <span className="ml-1.5 inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#175cd3] px-1 text-[10px] font-bold text-white">{unreadCount}</span>}</button>
             <button onClick={openCart} className="relative grid h-11 w-11 place-items-center rounded-xl text-[#26344d] transition hover:bg-[#f2f6fc]" aria-label="Shopping cart">
               <Icon name="cart" size={22} />
               {cart.length > 0 && <span className="absolute right-0.5 top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#175cd3] px-1 text-[10px] font-bold text-white">{cart.reduce((sum, item) => sum + item.quantity, 0)}</span>}
@@ -5619,10 +5789,11 @@ export default function App() {
                     {!isAdmin && bans.some((ban) => ban.userId === user.username) && (
                       <button role="menuitem" onClick={() => { setView("my-appeals"); setAccountMenuOpen(false); window.scrollTo({ top: 0 }); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-[12px] font-semibold text-[#a23c47] transition hover:bg-[#fff3f4]"><Icon name="menu" size={16} /> My Appeals</button>
                     )}
+                    {apiReady && user.id && <button role="menuitem" onClick={() => { setView("my-reports"); setAccountMenuOpen(false); }} className="w-full rounded-lg px-3 py-2.5 text-left text-[12px] font-semibold hover:bg-[#f4f7fb]">My Reports</button>}
                     {apiReady ? (
                       <div className="mt-1 border-t border-[#edf0f4] px-3 py-2.5">
                         <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#19734f]">Backend session</p>
-                        <p className="mt-1 text-[10px] leading-4 text-[#6f7e93]">切片一/二/三接口已连接：购物车、订单、交换为后端真实数据。治理、通知与订单评价尚未接入（切片四），页面仍为本地演示。</p>
+                        <p className="mt-1 text-[10px] leading-4 text-[#6f7e93]">Signed in to the CampusHub backend.</p>
                       </div>
                     ) : (
                     <div className="mt-1 border-t border-[#edf0f4] px-3 py-2.5"><p className="mb-2 text-[10px] font-bold uppercase tracking-[0.08em] text-[#8994a5]">Demo accounts (prototype)</p><DemoAccountSwitcher currentId={user.username} onSwitch={switchAccount} />{!isAdmin && <button onClick={() => switchAccount("admin")} className="mt-2 flex w-full items-center gap-2 rounded-xl border border-[#d9c9a4] bg-[#fffbf2] px-2.5 py-1.5 text-left text-[11px] font-bold text-[#7a5a1c] transition hover:border-[#c9a95f]"><Icon name="user" size={14} /> CampusHub Admin (demo mode)</button>}</div>
@@ -5646,6 +5817,7 @@ export default function App() {
         </div>
       )}
 
+      {apiReady && !isAdmin && user?.status === "RESTRICTED" && <div className="bg-[#fff3f4] px-4 py-3 text-center text-sm text-[#9f3540]">Trading restricted{user.restrictedUntil && ` until ${new Date(user.restrictedUntil).toLocaleString()}`}. <button className="font-bold underline" onClick={() => setView("my-appeals")}>View penalties</button></div>}
       {currentBan && !isAdmin && (
         <div className="border-b border-[#f2c7cb] bg-[#fff5f5] px-4 py-2.5 text-center text-[12px] font-semibold text-[#a4232f]">
           Your account is suspended until {formatDate(currentBan.expiresAt)}. Reason: {currentBan.reason}
@@ -5653,10 +5825,13 @@ export default function App() {
         </div>
       )}
 
+      <Suspense fallback={<main className="mx-auto max-w-[1180px] px-4 py-8"><RequestState loading /></main>}>
       {view === "login" ? (
         <LoginPage onLogin={handleLogin} onRegister={() => setView("register")} onDemoLogin={switchAccount} backendMode={apiReady} />
       ) : view === "register" ? (
         <RegisterPage onRegister={handleRegistration} onLogin={() => setView("login")} backendMode={apiReady} />
+      ) : view === "profile" && apiReady && user?.id ? (
+        <AccountBackend key={user.id} nickname={user.nickname} avatarUrl={user.avatarUrl} restricted={user.status === "RESTRICTED"} zones={apiZones} selectedZones={user.tradeZoneIds ?? []} onSaved={(me) => setUser(apiUserToUi(me))} onBack={backToMarketplace} />
       ) : view === "profile" && user ? (
         <ProfilePage key={user.username} user={user} onSave={handleProfileSave} onBack={backToMarketplace} />
       ) : view === "cart" ? (
@@ -5670,6 +5845,8 @@ export default function App() {
         />
       ) : view === "checkout" && user ? (
         <CheckoutPage lines={cartLines} onBack={() => setView("cart")} onSubmit={submitOrder} submitting={orderSubmitting} />
+      ) : view === "orders" && apiReady && user?.id ? (
+        <BackendOrders key={user.id} onBack={backToMarketplace} onOpen={(id) => { setSelectedOrderId(id); setView("order-details"); window.scrollTo({ top: 0 }); }} />
       ) : view === "orders" && user ? (
         <OrdersPage
           orders={orders}
@@ -5689,13 +5866,18 @@ export default function App() {
           onPickup={(pickupPointId, location) => savePickup(selectedOrder, pickupPointId, location)}
           onHandover={() => markHandedOver(selectedOrder)}
           onConfirmReceipt={() => confirmReceipt(selectedOrder)}
+          backendMode={apiReady}
+          backendReview={apiReady && selectedOrder.status === "Completed" && <OrderReviews key={`${user.id}:${selectedOrder.id}`} orderId={Number(selectedOrder.id)} />}
           reviewTargets={orderReviewTargets(selectedOrder)}
           onReview={(target) => openReview("order", selectedOrder.id, target)}
           pickupOptions={selectedOrder.tradeZoneId ? pickupPointOptions[selectedOrder.tradeZoneId] : undefined}
         />
+      ) : view === "order-details" && apiReady && user?.id ? (
+        <main className="mx-auto max-w-[1050px] px-4 py-8"><BackLink label="Back to My Orders" onClick={() => setView("orders")} /><RequestState loading={orderDetail.loading || Boolean(orderDetail.data && !selectedOrder)} error={orderDetail.error ?? (!orderDetail.loading && !orderDetail.data ? "Order unavailable." : undefined)} retry={orderDetail.reload} /></main>
       ) : view === "listing-form" && user ? (
         <ListingFormPage
           product={editingProduct}
+          backendMode={apiReady}
           onSubmit={handleListingSubmit}
           onCancel={() => {
             setEditingProductId(null);
@@ -5704,14 +5886,21 @@ export default function App() {
           }}
         />
       ) : view === "my-listings" && user ? (
-        <MyListingsPage
-          listings={myListings}
-          onView={openProduct}
-          onEdit={openListingEditor}
-          onToggleStatus={toggleListingStatus}
-          onCreate={requestCreateListing}
-          onBack={backToMarketplace}
-        />
+        <>
+          {apiReady && !listingResults.data ? (
+            <main className="mx-auto max-w-[1180px] px-4 py-8"><BackLink label="Back to Marketplace" onClick={backToMarketplace} /><RequestState loading={listingResults.loading} error={listingResults.error} retry={listingResults.reload} /></main>
+          ) : (
+            <MyListingsPage
+              listings={apiReady ? listingResults.data?.items.map((item) => apiItemToProduct(item, user, zoneLabel)) ?? [] : myListings}
+              pageControls={apiReady && listingResults.data && user.id ? <PageNav page={listingPage} total={listingResults.data.total} size={listingResults.data.size} setPage={(page) => setListingPosition({ owner: user.id!, page })} /> : undefined}
+              onView={openProduct}
+              onEdit={openListingEditor}
+              onToggleStatus={toggleListingStatus}
+              onCreate={requestCreateListing}
+              onBack={backToMarketplace}
+            />
+          )}
+        </>
       ) : view === "exchange-proposal" && user && selectedProduct ? (
         <ExchangeProposalPage
           key={selectedProduct.id}
@@ -5739,7 +5928,7 @@ export default function App() {
         <ExchangeCenterPage
           user={user}
           proposals={proposals}
-          notifications={myNotifications}
+          notifications={apiReady ? [] : myNotifications}
           now={now}
           onOpen={openExchangeDetails}
           onMarkRead={markNotificationsRead}
@@ -5757,6 +5946,7 @@ export default function App() {
           user={user}
           now={now}
           busy={exchangeBusy}
+          backendMode={apiReady}
           onBack={() => { setView("exchanges"); window.scrollTo({ top: 0 }); }}
           onOpen={openExchangeDetails}
           onAccept={() => acceptProposal(selectedExchange.id)}
@@ -5782,6 +5972,12 @@ export default function App() {
           onSubmit={submitCounteroffer}
           onBack={() => { setView("exchange-details"); window.scrollTo({ top: 0 }); }}
         />
+      ) : view === "admin" && apiReady && isAdmin ? (
+        <AdminShell backendMode page={adminPage} counts={{ pendingReports: 0, pendingAppeals: 0, activeBans: 0 }} onNavigate={setAdminPage} onExit={backToMarketplace} onSwitch={switchAccount}>
+          <Suspense fallback={<RequestState loading />}><AdminBackend key={user?.id} page={adminPage} onNavigate={setAdminPage} /></Suspense>
+        </AdminShell>
+      ) : view === "admin" && apiReady ? (
+        <main className="mx-auto max-w-[1050px] px-4 py-8"><ErrorBox message="Administrator access is required." /></main>
       ) : view === "admin" && isAdmin ? (
         <AdminShell
           page={adminPage}
@@ -5798,8 +5994,16 @@ export default function App() {
           {adminPage === "appeals" && <AdminAppealsPage appeals={appeals} bans={bans} onDecide={decideAppeal} />}
           {adminPage === "audit" && <AdminAuditPage audit={auditLog} />}
         </AdminShell>
+      ) : view === "my-reports" && apiReady && user?.id ? (
+        <MyReports key={user.id} onBack={backToMarketplace} />
+      ) : view === "my-appeals" && apiReady && user?.id ? (
+        <MyStanding key={user.id} onBack={backToMarketplace} />
       ) : view === "my-appeals" && user ? (
         <MyAppealsPage user={user} bans={bans} appeals={appeals} onSubmit={submitAppeal} onBack={backToMarketplace} />
+      ) : view === "notifications" && apiReady && user?.id ? (
+        <NotificationCenter key={user.id} onBack={backToMarketplace} onRead={() => refreshNotifications((value) => value + 1)} />
+      ) : view === "reviews" && apiReady && user?.id ? (
+        <ReceivedReviews key={user.id} onBack={backToMarketplace} />
       ) : view === "reviews" && user ? (
         <MyReviewsPage
           user={user}
@@ -5823,6 +6027,8 @@ export default function App() {
           onSubmit={submitReview}
           onBack={() => { setReviewTarget(null); setView(reviewContext.transactionType === "order" ? "order-details" : "exchange-details"); window.scrollTo({ top: 0 }); }}
         />
+      ) : view === "seller-profile" && apiReady && viewedSellerName && /^\d+$/.test(viewedSellerName) ? (
+        <PublicSeller key={viewedSellerName} sellerId={Number(viewedSellerName)} onBack={backToMarketplace} onItem={openProduct} />
       ) : view === "seller-profile" && viewedSeller ? (
         <SellerProfilePage
           seller={viewedSeller.seller}
@@ -5833,7 +6039,13 @@ export default function App() {
           onOpen={openProduct}
           onBack={() => { setView("marketplace"); window.scrollTo({ top: 0 }); }}
         />
+      ) : apiReady && selectedProductId && (productDetail.loading || productDetail.error || !selectedProduct) ? (
+        <main className="mx-auto max-w-[1050px] px-4 py-8">
+          <BackLink label="Back to Marketplace" onClick={backToMarketplace} />
+          <RequestState loading={productDetail.loading || Boolean(productDetail.data && !selectedProduct)} error={productDetail.error ?? (!productDetail.loading && !productDetail.data ? "Item unavailable." : undefined)} retry={productDetail.reload} />
+        </main>
       ) : selectedProduct ? (
+        <>
         <ProductDetails
           product={selectedProduct}
           activeImage={activeImage}
@@ -5848,8 +6060,10 @@ export default function App() {
           reputation={selectedSellerReputation}
           canReport={Boolean(user && !isAdmin && selectedProduct.ownerId !== user.username && selectedProduct.status !== "Removed")}
           onReport={() => setReportingProduct(selectedProduct)}
-          onViewSeller={() => { setViewedSellerName(selectedProduct.seller.name); setView("seller-profile"); window.scrollTo({ top: 0 }); }}
+          onViewSeller={() => { setViewedSellerName(apiReady && selectedProduct.sellerId ? String(selectedProduct.sellerId) : selectedProduct.seller.name); setView("seller-profile"); window.scrollTo({ top: 0 }); }}
         />
+        {apiReady && user?.id && (isAdmin || selectedProduct.sellerId === user.id) && <div className="mx-auto max-w-[1440px] px-4 pb-8 sm:px-6 lg:px-10"><OccupationDetails key={selectedProduct.id} itemId={selectedProduct.id} /></div>}
+        </>
       ) : (
       <main className="mx-auto max-w-[1440px] px-4 pb-16 pt-8 sm:px-6 lg:px-10">
         <section className="relative mb-8 overflow-hidden rounded-[24px] bg-[#0e397f] px-10 py-9 text-white shadow-[0_12px_36px_rgba(25,67,125,.13)]">
@@ -5930,7 +6144,7 @@ export default function App() {
               <div>
                 <p className="mb-1 text-[12px] font-semibold text-[#175cd3]">EXPLORE THE MARKETPLACE</p>
                 <h2 className="text-[25px] font-bold tracking-[-0.5px] text-[#17233a]">{activeCategory === "All items" ? "Fresh finds near you" : activeCategory}</h2>
-                <p className="mt-1 text-[13px] text-[#7c8799]">{visibleProducts.length} items available for pickup on campus{(sort === "Nearest distance" || maxDistance !== "Any distance") && ` · measured from ${refArea}`}</p>
+                <p className="mt-1 text-[13px] text-[#7c8799]">{apiReady ? market.data?.total ?? 0 : visibleProducts.length} items available for pickup on campus{(sort === "Nearest distance" || maxDistance !== "Any distance") && ` · measured from ${refArea}`}</p>
               </div>
               <label className="flex items-center gap-2 text-[12px] text-[#718096]">
                 Sort by
@@ -5943,7 +6157,7 @@ export default function App() {
               </label>
             </div>
 
-            {visibleProducts.length > 0 ? (
+            {apiReady && (market.loading || market.error) ? <RequestState loading={market.loading} error={market.error} retry={market.reload} /> : visibleProducts.length > 0 ? (
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
                 {visibleProducts.map((product) => (
                   <article
@@ -5974,7 +6188,7 @@ export default function App() {
                     <div className="p-4">
                       <div className="mb-2 flex items-start justify-between gap-3">
                         <h3 className="min-h-10 text-[15px] font-semibold leading-5 text-[#1d293d] transition group-hover:text-[#175cd3]">{product.title}</h3>
-                        <p className="whitespace-nowrap text-[19px] font-bold tracking-[-0.3px] text-[#175cd3]">${product.price}</p>
+                        <p className="whitespace-nowrap text-[19px] font-bold tracking-[-0.3px] text-[#175cd3]">{formatCny(product.price)}</p>
                       </div>
                       <div className="flex items-center justify-between border-b border-[#edf0f4] pb-3 text-[11px] text-[#7b8799]">
                         <span className="flex items-center gap-1"><Icon name="location" size={14} />{product.location} · {formatDistance(areaDistance(refArea, product.location))}</span>
@@ -5998,10 +6212,13 @@ export default function App() {
                 </div>
               </div>
             )}
+            {apiReady && market.data && <PageNav page={marketPage} setPage={(page) => setMarketPosition({ filter: marketFilter, page })} total={market.data.total} size={market.data.size} />}
           </section>
         </div>
       </main>
       )}
+
+      </Suspense>
 
       {confirmPaymentId && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-[#101828]/45 px-6 backdrop-blur-[2px]" role="presentation" onMouseDown={() => setConfirmPaymentId(null)}>
@@ -6032,7 +6249,7 @@ export default function App() {
       )}
 
       {reportingProduct && user && (
-        <ReportProductModal product={reportingProduct} onSubmit={submitProductReport} onClose={() => setReportingProduct(null)} />
+        <ReportProductModal backendMode={apiReady} product={reportingProduct} onSubmit={submitProductReport} onClose={() => setReportingProduct(null)} />
       )}
 
       {notice && (
