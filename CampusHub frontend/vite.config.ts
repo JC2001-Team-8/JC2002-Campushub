@@ -37,7 +37,7 @@ react(),
       // 切片三联调：同源转发到本地后端，避免浏览器 CORS 与 token 跨域问题。
       proxy: {
         '/api': {
-          target: process.env.VITE_BACKEND_URL || 'http://localhost:8080',
+          target: process.env.VITE_BACKEND_URL || 'http://127.0.0.1:8080',
           changeOrigin: true,
           // 浏览器请求来自 Vite 端口（如 8445），代理转发时移除 Origin，
           // 避免后端 CORS 把同源代理请求误判为跨域写请求而返回 403。
@@ -46,7 +46,7 @@ react(),
           },
         },
         '/static': {
-          target: process.env.VITE_BACKEND_URL || 'http://localhost:8080',
+          target: process.env.VITE_BACKEND_URL || 'http://127.0.0.1:8080',
           changeOrigin: true,
         },
       },
@@ -61,14 +61,14 @@ react(),
       port: parseInt(process.env.PORT || '8443'),
       proxy: {
         '/api': {
-          target: process.env.VITE_BACKEND_URL || 'http://localhost:8080',
+          target: process.env.VITE_BACKEND_URL || 'http://127.0.0.1:8080',
           changeOrigin: true,
           configure: (proxy) => {
             proxy.on('proxyReq', (proxyReq) => { proxyReq.removeHeader('origin') })
           },
         },
         '/static': {
-          target: process.env.VITE_BACKEND_URL || 'http://localhost:8080',
+          target: process.env.VITE_BACKEND_URL || 'http://127.0.0.1:8080',
           changeOrigin: true,
         },
       },

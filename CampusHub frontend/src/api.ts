@@ -8,6 +8,7 @@
 export const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
 const TOKEN_KEY = "campushub-token";
+export const SESSION_EXPIRED_EVENT = "campushub:session-expired";
 
 export class ApiError extends Error {
   status: number;
@@ -59,14 +60,15 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const headers: Record<string, string> = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const multipart = options.body instanceof FormData;
+  if (options.body !== undefined && !multipart) headers["Content-Type"] = "application/json";
   if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
 
   try {
     const response = await fetch(`${API_BASE}${path}`, {
       method: options.method ?? "GET",
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.body instanceof FormData ? options.body : JSON.stringify(options.body),
       signal: controller.signal,
     });
 
@@ -74,6 +76,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
+      if (response.status === 401 && token && token === getToken() && path !== "/auth/login" && path !== "/auth/register" && payload?.code !== "AUTH_INVALID_CREDENTIALS") {
+        setToken(null);
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      }
       throw new ApiError(response.status, payload?.code, payload?.message, payload?.details ?? payload);
     }
     return (payload?.data ?? payload) as T;
@@ -416,12 +422,20 @@ export const auth = {
   register: (body: RegisterPayload) =>
     request<CurrentUser>("/auth/register", { method: "POST", body }),
   login: (username: string, password: string) =>
-    request<AuthTokenResponse>("/auth/login", { method: "POST", body: { username, password } }),
+    request<AuthTokenResponse>("/auth/login", { method: "POST", body: { username, password }, timeoutMs: 8000 }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request<void>("/auth/password", { method: "PUT", body: { oldPassword, newPassword } }),
   me: () => request<CurrentUser>("/auth/me", { timeoutMs: 8000 }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
 };
 
 export const user = {
+  updateProfile: (body: { nickname: string; avatarUrl: string | null }) =>
+    request<CurrentUser>("/users/me/profile", { method: "PUT", body }),
+  notificationSettings: () => request<{ inAppEnabled: boolean; emailEnabled: boolean }>("/users/me/notification-settings"),
+  updateNotificationSettings: (inAppEnabled: boolean) =>
+    request<{ inAppEnabled: boolean; emailEnabled: boolean }>("/users/me/notification-settings", { method: "PUT", body: { inAppEnabled } }),
+  publicProfile: (id: number) => request<UserProfile>(`/users/${id}/public-profile`),
   setTradeZones: (tradeZoneIds: number[]) =>
     request<CurrentUser>("/users/me/trade-zones", { method: "PUT", body: { tradeZoneIds } }),
 };
@@ -449,28 +463,22 @@ export type ItemWritePayload = {
   version?: number;
 };
 
-async function uploadImage(file: File): Promise<{ imageUrl: string; contentType: string; fileSize: number }> {
+function uploadImage(file: File, purpose: "ITEM_IMAGE" | "AVATAR" = "ITEM_IMAGE") {
   const form = new FormData();
   form.append("file", file);
-  form.append("purpose", "ITEM_IMAGE");
-  const token = getToken();
-  const response = await fetch(`${API_BASE}/files/images`, {
-    method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    body: form,
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(response.status, payload?.code, payload?.message, payload?.details);
-  return payload.data;
+  form.append("purpose", purpose);
+  return request<{ imageUrl: string; contentType: string; fileSize: number }>("/files/images", { method: "POST", body: form });
 }
 
 export const items = {
-  list: (page = 0, size = 100) => request<ApiPage<ItemSummary>>(`/items?page=${page}&size=${size}`),
+  list: (page = 0, size = 100, query: { keyword?: string; categoryId?: number; tradeZoneId?: number; sellerId?: number; sort?: string } = {}) =>
+    request<ApiPage<ItemSummary>>(pagePath("/items", page, { size, ...query }) + (query.sort ? `&sort=${encodeURIComponent("published_at,desc")}` : "")),
+  occupation: (id: number) => request<{ itemId: number; itemStatus: ItemStatus; occupation?: { refType: "ORDER" | "SWAP"; refId: number; occupiedAt: InstantString } }>(`/items/${id}/occupation`),
   mine: (page = 0, size = 100) => request<ApiPage<ItemSummary>>(`/items/mine?page=${page}&size=${size}`),
   detail: (itemId: number) => request<ItemDetail>(`/items/${itemId}`),
   create: (body: ItemWritePayload, idempotencyKey: string) =>
     request<ItemDetail>("/items", { method: "POST", body, idempotencyKey }),
-  update: (itemId: number, body: ItemWritePayload, idempotencyKey?: string) =>
+  update: (itemId: number, body: Partial<ItemWritePayload>, idempotencyKey?: string) =>
     request<ItemDetail>(`/items/${itemId}`, { method: "PUT", body, idempotencyKey }),
   offShelf: (itemId: number) => request<ItemDetail>(`/items/${itemId}/off-shelf`, { method: "POST" }),
   relist: (itemId: number) => request<ItemDetail>(`/items/${itemId}/relist`, { method: "POST" }),
@@ -500,7 +508,7 @@ export const cart = {
 export const orders = {
   submit: (body: { cartItemIds: number[]; tradeZoneId: number; note?: string }, idempotencyKey: string) =>
     request<SubmitOrderResponse>("/orders", { method: "POST", body, idempotencyKey }),
-  list: (page = 0, size = 100) => request<ApiPage<OrderSummary>>(`/orders?page=${page}&size=${size}`),
+  list: (page = 0, size = 100, role?: "BUYER" | "SELLER") => request<ApiPage<OrderSummary>>(pagePath("/orders", page, { size, role })),
   detail: (orderId: number) => request<OrderDetail>(`/orders/${orderId}`),
   pay: (orderId: number, idempotencyKey: string) =>
     request<PaymentResult>(`/orders/${orderId}/mock-pay`, { method: "POST", body: { confirm: true }, idempotencyKey }),
@@ -517,6 +525,112 @@ export const orders = {
 // ---------------------------------------------------------------------------
 // 交换包与交换提议（切片三 3B）
 // ---------------------------------------------------------------------------
+
+export type NotificationDto = {
+  id: number;
+  title: string;
+  body: string;
+  isRead: boolean;
+  createdAt: InstantString;
+};
+
+export type OrderReviewStatus = {
+  reviewStatus: "OPEN" | "BUYER_REVIEWED" | "SELLER_REVIEWED" | "BOTH_REVIEWED" | "WINDOW_CLOSED";
+  canReview: boolean;
+  deadline?: InstantString;
+  myReview?: ReviewDto;
+  counterpartyReview?: ReviewDto;
+};
+
+export const notifications = {
+  list: (page = 0) => request<ApiPage<NotificationDto>>(`/notifications?page=${page}`),
+  unreadCount: () => request<{ unreadCount: number }>("/notifications/unread-count"),
+  markRead: (ids?: number[]) => request<{ unreadCount: number }>("/notifications/read", { method: "POST", body: ids ? { ids } : {} }),
+};
+
+export const reviews = {
+  order: (id: number) => request<OrderReviewStatus>(`/orders/${id}/reviews`),
+  createOrder: (id: number, body: { rating: number; content?: string }, idempotencyKey: string) =>
+    request<ReviewDto>(`/orders/${id}/reviews`, { method: "POST", body, idempotencyKey }),
+  received: (page = 0) => request<ApiPage<ReviewDto>>(`/users/me/reviews?page=${page}`),
+};
+
+export const reportReasons = {
+  FAKE_INFO: "Misleading information",
+  PROHIBITED_ITEM: "Prohibited item",
+  WRONG_CATEGORY: "Wrong category",
+  SUSPECTED_FRAUD: "Suspected fraud",
+  OTHER: "Other",
+} as const;
+export type ReportReason = keyof typeof reportReasons;
+export type ReportDto = {
+  id: number; itemId: number; itemTitle: string; reporter?: UserProfile; reason: ReportReason;
+  detail?: string; status: "PENDING" | "HANDLED" | "DISMISSED"; handleNote?: string;
+  handledAt?: InstantString; createdAt: InstantString;
+};
+export type PenaltyDto = {
+  id: number; penaltyType: "BAN_3D" | "ITEM_TAKEDOWN"; targetUser?: UserProfile; itemId?: number;
+  status: "ACTIVE" | "APPEALING" | "LIFTED" | "EXPIRED"; reason: string;
+  startedAt?: InstantString; endsAt?: InstantString; liftedAt?: InstantString; liftReason?: string;
+};
+export type AppealDto = {
+  id: number; penaltyId: number; appellant?: UserProfile; reason: string;
+  status: "SUBMITTED" | "APPROVED" | "REJECTED"; resolutionNote?: string; resolvedAt?: InstantString;
+  createdAt: InstantString;
+};
+export const reports = {
+  create: (id: number, body: { reason: ReportReason; detail?: string }, idempotencyKey: string) =>
+    request<ReportDto>(`/items/${id}/reports`, { method: "POST", body, idempotencyKey }),
+  mine: (page: number) => request<ApiPage<ReportDto>>(`/users/me/reports?page=${page}`),
+  detail: (id: number) => request<ReportDto>(`/reports/${id}`),
+};
+export const standing = {
+  penalties: (page: number) => request<ApiPage<PenaltyDto>>(`/users/me/penalties?page=${page}`),
+  appeals: (page: number) => request<ApiPage<AppealDto>>(`/appeals/mine?page=${page}`),
+  appeal: (id: number, reason: string, idempotencyKey: string) =>
+    request<AppealDto>(`/penalties/${id}/appeals`, { method: "POST", body: { reason }, idempotencyKey }),
+};
+
+export type AdminUserDto = UserProfile & {
+  username: string; email?: string; role: CurrentUser["role"]; status: CurrentUser["status"];
+  activePenaltyId?: number; penaltyCount?: number; restrictedUntil?: InstantString;
+};
+export type AuditDto = {
+  id: number; actorNickname?: string; action: string; targetType: string; targetId?: number; reason?: string;
+  beforeState?: Record<string, unknown>; afterState?: Record<string, unknown>; createdAt: InstantString;
+};
+
+function pagePath(path: string, page: number, query: Record<string, string | number | undefined> = {}) {
+  const params = new URLSearchParams({ page: String(page) });
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined && value !== "") params.set(name, String(value));
+  }
+  return `${path}?${params}`;
+}
+
+function governanceWrite<T>(path: string, body: object, idempotencyKey: string) {
+  return request<T>(path, { method: "POST", body, idempotencyKey });
+}
+
+export const admin = {
+  users: (page: number, keyword?: string, size?: number) => request<ApiPage<AdminUserDto>>(pagePath("/admin/users", page, { keyword, size })),
+  user: (id: number) => request<{ user: AdminUserDto; itemsInSale: ItemSummary[]; penalties: PenaltyDto[]; reports: ReportDto[]; appeals: AppealDto[] }>(`/admin/users/${id}`),
+  ban: (id: number, reason: string, key: string) => governanceWrite<PenaltyDto>(`/admin/users/${id}/ban`, { reason }, key),
+  userPenalties: (id: number, page: number) => request<ApiPage<PenaltyDto>>(pagePath(`/admin/users/${id}/penalties`, page)),
+  penalties: (page: number, status?: PenaltyDto["status"], size?: number) => request<ApiPage<PenaltyDto>>(pagePath("/admin/penalties", page, { status, size })),
+  lift: (id: number, reason: string, key: string) => governanceWrite<PenaltyDto>(`/admin/penalties/${id}/lift`, { reason }, key),
+  takedown: (id: number, reason: string, key: string) =>
+    governanceWrite<{ affectedOrders: number; voidedSwapProposals: number }>(`/admin/items/${id}/takedown`, { reason }, key),
+  restore: (id: number, reason: string, restoreTo: "IN_SALE" | "OFF_SHELF", key: string) =>
+    governanceWrite<ItemDetail>(`/admin/items/${id}/restore`, { reason, restoreTo }, key),
+  reports: (page: number, status?: ReportDto["status"], size?: number) => request<ApiPage<ReportDto>>(pagePath("/admin/reports", page, { status, size })),
+  handleReport: (id: number, status: "HANDLED" | "DISMISSED", note: string, key: string) =>
+    governanceWrite<ReportDto>(`/admin/reports/${id}/handle`, { status, note }, key),
+  appeals: (page: number, status?: AppealDto["status"], size?: number) => request<ApiPage<AppealDto>>(pagePath("/admin/appeals", page, { status, size })),
+  resolveAppeal: (id: number, decision: "APPROVED" | "REJECTED", note: string, key: string) =>
+    governanceWrite<AppealDto>(`/admin/appeals/${id}/resolve`, { decision, note }, key),
+  audit: (page: number) => request<ApiPage<AuditDto>>(pagePath("/admin/audit-logs", page)),
+};
 
 export const swap = {
   listBundles: (page = 0, size = 100) => request<ApiPage<SwapBundleSummary>>(`/swap-bundles?page=${page}&size=${size}`),
