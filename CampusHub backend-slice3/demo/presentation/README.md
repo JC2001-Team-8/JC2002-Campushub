@@ -38,7 +38,8 @@ try {
     $env:SPRING_DATASOURCE_PASSWORD = [Net.NetworkCredential]::new('', $secret).Password
     Start-Process java.exe -ArgumentList '-jar target/campus-trade.jar'
     Read-Host 'Wait for the backend to start, then press Enter'
-    Invoke-RestMethod 'http://127.0.0.1:8081/api/v1/health/ready'
+    $health = Invoke-RestMethod 'http://127.0.0.1:8081/actuator/health' -TimeoutSec 10
+    if ($health.status -ne 'UP') { throw 'Demo backend is not ready' }
     ./demo/presentation/Initialize-DemoAccounts.ps1
 } finally {
     Remove-Item Env:SPRING_DATASOURCE_PASSWORD
