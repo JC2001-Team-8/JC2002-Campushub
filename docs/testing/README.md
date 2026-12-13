@@ -1,5 +1,7 @@
 # CampusHub test evidence · 13 December 2026
 
+[Latest browser retest, screenshot index and defect register](browser/README.md) · 14 passed, 4 failed, 11 partial, 3 blocked. Earlier counts below describe the first run.
+
 ## Automated checks on 9aa071c
 
 | Run | Passed | Failed | Evidence |
