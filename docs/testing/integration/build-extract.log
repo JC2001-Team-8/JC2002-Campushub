@@ -1,0 +1,13 @@
+tests-1     | [INFO] Running com.jc2001.campustrade.Iteration2Slice1AcceptanceTest
+database-1  | 2026-12-13 06:11:10.427 UTC [1133] ERROR:  duplicate key value violates unique constraint "uq_users_username"
+tests-1     | [INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 56.95 s - in com.jc2001.campustrade.Iteration2Slice1AcceptanceTest
+tests-1     | [INFO] Running com.jc2001.campustrade.Iteration2Slice2AcceptanceTest
+tests-1     | [INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.557 s - in com.jc2001.campustrade.Iteration2Slice2AcceptanceTest
+tests-1     | [INFO] Running com.jc2001.campustrade.Iteration3AcceptanceTest
+tests-1     | [INFO] Tests run: 18, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 41.178 s - in com.jc2001.campustrade.Iteration3AcceptanceTest
+tests-1     | [INFO] Running com.jc2001.campustrade.Iteration4AcceptanceTest
+tests-1     | [INFO] Tests run: 18, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 20.323 s - in com.jc2001.campustrade.Iteration4AcceptanceTest
+tests-1     | [INFO] Tests run: 55, Failures: 0, Errors: 0, Skipped: 0
+tests-1     | [INFO] BUILD SUCCESS
+tests-1     | [INFO] Total time:  07:49 min
+tests-1     | [INFO] Finished at: 2026-12-13T06:14:02Z

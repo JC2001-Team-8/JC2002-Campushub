@@ -1,0 +1,24 @@
+{
+  "alice": 200,
+  "alice_me": 200,
+  "logout": 200,
+  "me_after_logout": 200,
+  "bob": 200,
+  "bob_me": 200,
+  "admin": 200,
+  "admin_me": 200,
+  "images": {
+    "01-advanced-math.jpg": 200,
+    "02-college-english.jpg": 200,
+    "03-desk-lamp.jpg": 200,
+    "04-mechanical-keyboard.jpg": 200,
+    "05-bluetooth-earbuds.jpg": 200,
+    "06-badminton-racket.jpg": 200,
+    "07-canvas-tote.jpg": 200,
+    "08-desk-organizer.jpg": 200,
+    "09-scientific-calculator.jpg": 200,
+    "10-laptop-stand.jpg": 200,
+    "11-card-game.jpg": 200,
+    "12-thermos.jpg": 200
+  }
+}

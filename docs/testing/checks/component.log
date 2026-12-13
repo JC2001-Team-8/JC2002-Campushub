@@ -1,0 +1,10 @@
+C01_identity PASS
+C02_bearer PASS
+C03_empty_header PASS
+C04_expiry PASS
+C05_restricted_login PASS
+C06_admin PASS
+C07_price PASS
+C08_zero_price PASS
+C09_precision PASS
+C10_FR104_logout_invalidates_token FAIL

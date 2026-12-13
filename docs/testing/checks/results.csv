@@ -1,0 +1,21 @@
+ID,Layer,Check,Status,Evidence
+C01,Java component,identity,PASS,component.log
+C02,Java component,bearer,PASS,component.log
+C03,Java component,empty_header,PASS,component.log
+C04,Java component,expiry,PASS,component.log
+C05,Java component,restricted_login,PASS,component.log
+C06,Java component,admin,PASS,component.log
+C07,Java component,price,PASS,component.log
+C08,Java component,zero_price,PASS,component.log
+C09,Java component,precision,PASS,component.log
+C10,Java component,FR104_logout_invalidates_token,FAIL,component.log
+F01,Mock client,Cart,PASS,client-results.json
+F02,Mock client,Submit,PASS,client-results.json
+F03,Mock client,Pay,PASS,client-results.json
+F04,Mock client,Receipt,PASS,client-results.json
+F05,Mock client,Review,PASS,client-results.json
+F06,Mock client,Verify,PASS,client-results.json
+F07,Mock client,Confirm,PASS,client-results.json
+F08,Mock client,Resolve,PASS,client-results.json
+F09,Mock client,Login 401,PASS,client-results.json
+F10,Mock client,Session 401,PASS,client-results.json

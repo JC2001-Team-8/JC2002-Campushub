@@ -1,0 +1,184 @@
+[
+  [
+    "Cart",
+    [
+      "/api/v1/cart/items",
+      "POST",
+      {
+        "itemId": 12
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/cart/items",
+      "POST",
+      {
+        "itemId": 12
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Submit",
+    [
+      "/api/v1/orders",
+      "POST",
+      {
+        "cartItemIds": [
+          42
+        ],
+        "tradeZoneId": 1
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/orders",
+      "POST",
+      {
+        "cartItemIds": [
+          42
+        ],
+        "tradeZoneId": 1
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Pay",
+    [
+      "/api/v1/orders/25/mock-pay",
+      "POST",
+      {
+        "confirm": true
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/orders/25/mock-pay",
+      "POST",
+      {
+        "confirm": true
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Receipt",
+    [
+      "/api/v1/orders/25/confirm-receipt",
+      "POST",
+      null,
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/orders/25/confirm-receipt",
+      "POST",
+      null,
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Review",
+    [
+      "/api/v1/orders/25/reviews",
+      "POST",
+      {
+        "rating": 4
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/orders/25/reviews",
+      "POST",
+      {
+        "rating": 4
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Verify",
+    [
+      "/api/v1/swap-proposals/7/swap-code/verify",
+      "POST",
+      {
+        "code": "012345"
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/swap-proposals/7/swap-code/verify",
+      "POST",
+      {
+        "code": "012345"
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Confirm",
+    [
+      "/api/v1/swap-proposals/7/confirm",
+      "POST",
+      {
+        "confirm": true
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/swap-proposals/7/confirm",
+      "POST",
+      {
+        "confirm": true
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Resolve",
+    [
+      "/api/v1/admin/appeals/8/resolve",
+      "POST",
+      {
+        "decision": "APPROVED",
+        "note": "ok"
+      },
+      "K",
+      "Bearer fixture"
+    ],
+    [
+      "/api/v1/admin/appeals/8/resolve",
+      "POST",
+      {
+        "decision": "APPROVED",
+        "note": "ok"
+      },
+      "K",
+      "Bearer fixture"
+    ]
+  ],
+  [
+    "Login 401",
+    "preserve existing session",
+    "preserve existing session"
+  ],
+  [
+    "Session 401",
+    "clear and dispatch once",
+    "clear and dispatch once"
+  ]
+]
