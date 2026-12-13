@@ -46,6 +46,12 @@ class Iteration2Slice1AcceptanceTest extends ApiTestSupport {
         assertEquals("USER", me.path("data").path("role").asText());
 
         assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/auth/logout", null, token, null)));
+        assertEquals(401, statusOf(call(HttpMethod.GET, "/api/v1/auth/me", null, token, null)),
+                "退出后原访问令牌必须失效");
+        assertEquals(200, statusOf(call(HttpMethod.POST, "/api/v1/auth/logout", null, token, null)),
+                "重复退出应保持幂等");
+        assertEquals(401, statusOf(call(HttpMethod.GET, "/api/v1/auth/me", null, token, null)),
+                "重复退出后原访问令牌仍必须失效");
     }
 
     @Test

@@ -54,11 +54,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtTokenProvider jwtTokenProvider;
     private final ObjectMapper objectMapper;
     private final UserDetailsService userDetailsService;
+    private final RevokedTokenRepository revokedTokens;
 
-    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider, ObjectMapper objectMapper, UserDetailsService userDetailsService) {
+    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider, ObjectMapper objectMapper,
+                                   UserDetailsService userDetailsService, RevokedTokenRepository revokedTokens) {
         this.jwtTokenProvider = jwtTokenProvider;
         this.objectMapper = objectMapper;
         this.userDetailsService = userDetailsService;
+        this.revokedTokens = revokedTokens;
     }
 
     @Override
@@ -81,6 +84,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     return;
                 }
                 log.debug("携带非法 JWT，按匿名处理: uri={}", request.getRequestURI());
+                filterChain.doFilter(request, response);
+                return;
+            }
+
+            // Allow a repeated logout to remain idempotent while rejecting the token everywhere else.
+            if (revokedTokens.isRevoked(token) && !isLogoutRequest(request)) {
+                log.debug("拒绝已撤销的 JWT: uri={}", request.getRequestURI());
                 filterChain.doFilter(request, response);
                 return;
             }
@@ -108,6 +118,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             log.warn("JWT 过滤器异常，按匿名继续: {}", ex.getMessage());
             filterChain.doFilter(request, response);
         }
+    }
+
+    private boolean isLogoutRequest(HttpServletRequest request) {
+        return "POST".equalsIgnoreCase(request.getMethod())
+                && "/api/v1/auth/logout".equals(request.getRequestURI());
     }
 
     private boolean isProtectedApi(HttpServletRequest request) {
