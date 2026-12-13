@@ -15,6 +15,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.jc2001.campustrade.security.RevokedTokenRepository;
+import javax.servlet.http.HttpServletRequest;
 
 import java.time.Instant;
 
@@ -23,9 +25,13 @@ public class AuthServiceImpl implements AuthService {
     private final UserRepository users;
     private final PasswordEncoder passwords;
     private final JwtTokenProvider tokens;
+    private final RevokedTokenRepository revokedTokens;
+    private final HttpServletRequest request;
 
-    public AuthServiceImpl(UserRepository users, PasswordEncoder passwords, JwtTokenProvider tokens) {
+    public AuthServiceImpl(UserRepository users, PasswordEncoder passwords, JwtTokenProvider tokens,
+                           RevokedTokenRepository revokedTokens, HttpServletRequest request) {
         this.users = users; this.passwords = passwords; this.tokens = tokens;
+        this.revokedTokens = revokedTokens; this.request = request;
     }
 
     @Override @Transactional
@@ -55,8 +61,10 @@ public class AuthServiceImpl implements AuthService {
         throw new DomainException(ErrorCode.COMMON_NOT_IMPLEMENTED);
     }
 
-    @Override public Void logout() {
-        // The API is stateless and the frozen contract makes server-side blacklist optional.
+    @Override @Transactional public Void logout() {
+        String token = tokens.resolveToken(request.getHeader("Authorization"));
+        Instant expiresAt = token == null ? null : tokens.getExpiresAt(token);
+        if (token != null && expiresAt != null) revokedTokens.revoke(token, expiresAt);
         return null;
     }
 
