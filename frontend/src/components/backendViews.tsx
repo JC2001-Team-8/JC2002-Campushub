@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import * as api from "./api";
+import * as api from "../api";
 
 export const card = "rounded-[20px] border border-[#e1e7ef] bg-white p-5";
 export const action = "rounded-xl bg-[#175cd3] px-4 py-2 text-sm font-semibold text-white hover:bg-[#124eaf] disabled:opacity-50";

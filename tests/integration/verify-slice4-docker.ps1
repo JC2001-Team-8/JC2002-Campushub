@@ -1,6 +1,6 @@
 param([int]$ExpectedTests=54)
 $ErrorActionPreference='Stop'
-$projectRoot=Split-Path -Parent $PSScriptRoot
+$projectRoot=Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'backend'
 $reportDir=Join-Path $projectRoot '.slice4-verification'
 $composeFile=Join-Path $projectRoot 'compose.slice4-test.yml'
 $projectName='campushub-slice4-check'

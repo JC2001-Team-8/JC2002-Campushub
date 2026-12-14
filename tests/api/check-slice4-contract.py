@@ -1,14 +1,15 @@
 from pathlib import Path
 import re,hashlib,json
-root=Path(__file__).resolve().parents[1]
-expected=json.loads(r'''{"docs/iteration1/design/openapi.yaml":"c011da44ce27aba84dd7b41d1c66e55069ff151f","src/main/resources/db/migration/V1__init_schema.sql":"8f2fec6524154cb4b4ae78dd3bdd188925055bdd","src/main/resources/db/migration/V2__seed_reference_data.sql":"d1bb8715ce1a3334e498b1107045541e6cd06d37","src/main/resources/db/migration/V3__seed_development_data.sql":"cd8ce01484f6afd4279ac4fadc570a141a3ba19e","src/main/resources/db/migration/V4__fix_review_window_index.sql":"aac6709acd0acdccf7501271f468447d3ed575d9","src/main/resources/db/migration/V5__user_notification_settings.sql":"fc7ec59a4f8081f90b3566e7e545f8b153b03015"}''')
+repo=Path(__file__).resolve().parents[2]
+root=repo/'backend'
+expected=json.loads(r'''{"../docs/design/iteration1/design/openapi.yaml":"c011da44ce27aba84dd7b41d1c66e55069ff151f","src/main/resources/db/migration/V1__init_schema.sql":"8f2fec6524154cb4b4ae78dd3bdd188925055bdd","src/main/resources/db/migration/V2__seed_reference_data.sql":"d1bb8715ce1a3334e498b1107045541e6cd06d37","src/main/resources/db/migration/V3__seed_development_data.sql":"cd8ce01484f6afd4279ac4fadc570a141a3ba19e","src/main/resources/db/migration/V4__fix_review_window_index.sql":"aac6709acd0acdccf7501271f468447d3ed575d9","src/main/resources/db/migration/V5__user_notification_settings.sql":"fc7ec59a4f8081f90b3566e7e545f8b153b03015"}''')
 checks=[]
 for rel,sha in expected.items():
  data=(root/rel).read_bytes().replace(b'\r\n',b'\n')
  actual=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
  assert actual==sha, rel+' frozen content changed'
  checks.append('Frozen: '+rel)
-spec=(root/'docs/iteration1/design/openapi.yaml').read_text(encoding='utf-8')
+spec=(root/'../docs/design/iteration1/design/openapi.yaml').read_text(encoding='utf-8')
 contract=re.findall(r'^\s+operationId:\s*(\w+)',spec,re.M)
 controllers=root/'src/main/java/com/jc2001/campustrade/controller'
 actual=[]

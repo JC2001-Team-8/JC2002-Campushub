@@ -1,6 +1,6 @@
 import { useState } from "react";
-import * as api from "./api";
-import { action, AppealDetails, card, field, link, PagedResults, PenaltyDetails, ReasonForm, ReportDetails, RequestState, useRemote } from "./backendViews";
+import * as api from "../../api";
+import { action, AppealDetails, card, field, link, PagedResults, PenaltyDetails, ReasonForm, ReportDetails, RequestState, useRemote } from "../../components/backendViews";
 
 type AdminPage = "dashboard" | "users" | "reports" | "products" | "penalties" | "appeals" | "audit";
 

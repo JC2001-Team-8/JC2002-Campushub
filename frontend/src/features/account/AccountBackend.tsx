@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import * as api from "./api";
-import { action, BackendPage, card, errorMessage, field, formatCny, link, PagedResults, RequestState, useRemote } from "./backendViews";
+import * as api from "../../api";
+import { action, BackendPage, card, errorMessage, field, formatCny, link, PagedResults, RequestState, useRemote } from "../../components/backendViews";
 
 function SettingsForm({ title, children, submit }: { title: string; children: ReactNode; submit: (data: FormData) => Promise<string> }) {
   const [busy, setBusy] = useState(false);

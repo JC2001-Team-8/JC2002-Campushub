@@ -1,12 +1,12 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
-import { MyReports, MyStanding, NotificationCenter, OrderReviews, ReceivedReviews, PageNav, RequestState, formatCny, useRemote } from "./backendViews";
+import { MyReports, MyStanding, NotificationCenter, OrderReviews, ReceivedReviews, PageNav, RequestState, formatCny, useRemote } from "./components/backendViews";
 
-const AccountBackend = lazy(() => import("./AccountBackend").then(({ AccountBackend }) => ({ default: AccountBackend })));
-const BackendOrders = lazy(() => import("./AccountBackend").then(({ BackendOrders }) => ({ default: BackendOrders })));
-const OccupationDetails = lazy(() => import("./AccountBackend").then(({ OccupationDetails }) => ({ default: OccupationDetails })));
-const PublicSeller = lazy(() => import("./AccountBackend").then(({ PublicSeller }) => ({ default: PublicSeller })));
-const AdminBackend = lazy(() => import("./AdminBackend").then(({ AdminBackend }) => ({ default: AdminBackend })));
+const AccountBackend = lazy(() => import("./features/account/AccountBackend").then(({ AccountBackend }) => ({ default: AccountBackend })));
+const BackendOrders = lazy(() => import("./features/account/AccountBackend").then(({ BackendOrders }) => ({ default: BackendOrders })));
+const OccupationDetails = lazy(() => import("./features/account/AccountBackend").then(({ OccupationDetails }) => ({ default: OccupationDetails })));
+const PublicSeller = lazy(() => import("./features/account/AccountBackend").then(({ PublicSeller }) => ({ default: PublicSeller })));
+const AdminBackend = lazy(() => import("./features/governance/AdminBackend").then(({ AdminBackend }) => ({ default: AdminBackend })));
 
 type IconName =
   | "arrow"

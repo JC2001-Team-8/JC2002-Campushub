@@ -4,7 +4,7 @@
 
 ## 1. 创建本地演示库
 
-在 PostgreSQL 的 `psql` 中以本机管理员登录。若已有应用角色 `campus_trade`，直接创建数据库。若已有同名演示库，保留它并进入下一步。
+在 PostgreSQL 的 `psql` 中以本机管理员登录。若已有应用角色 `campus_trade`，直接创建数据库。若已有同名演示库，先检查 flyway_schema_history。若已执行旧版 V7__presentation_catalogue.sql，请保留旧库，在独立 PostgreSQL 实例创建同名空库演示，避免与主线 V7__revoked_tokens.sql 冲突。不要删除旧库或手动更改迁移历史。
 
 ```sql
 CREATE ROLE campus_trade LOGIN;
@@ -16,7 +16,7 @@ CREATE DATABASE campus_trade_demo OWNER campus_trade;
 
 ## 2. 启动后端并准备课堂账号
 
-在新 PowerShell 中进入 `CampusHub backend-slice3` 目录。Windows 正在运行同路径下的旧 JAR 时，先停止那一份后端再重新打包。
+在新 PowerShell 中进入 `backend` 目录。Windows 正在运行同路径下的旧 JAR 时，先停止那一份后端再重新打包。
 
 ```powershell
 mvn -DskipTests package
@@ -49,7 +49,7 @@ try {
 
 账号脚本提示为 Admin、Alice、Bob 和 Carol 选择本机课堂密码。每个密码需为 8–64 个字符并含英文字母和数字，UTF-8 长度不超过 72 字节。它只填充 V3 中的占位密码哈希，保留现库已设置的密码。Carol 保留 V3 的受限状态。
 
-V7 是显式启用的演示迁移。请在每次启动演示后端时设置上述 Flyway 路径。它根据商品标题和卖家识别现有数据，保留价格和商品状态，只补齐缺少的商品及对应首图。已有其他首图时会中止并回滚。原有 V1–V6 适用于普通开发环境。
+V9 是显式启用的演示迁移。请在每次启动演示后端时设置上述 Flyway 路径。它根据商品标题和卖家识别现有数据，保留价格和商品状态，只补齐缺少的商品及对应首图。已有其他首图时会中止并回滚。原有 V1–V8 适用于普通开发环境。
 
 ## 3. 通过真实接口建立演示交易
 
@@ -65,7 +65,7 @@ V7 是显式启用的演示迁移。请在每次启动演示后端时设置上�
 
 ## 4. 启动前端并进行课堂展示
 
-在另一 PowerShell 窗口进入 `CampusHub frontend`。
+在另一 PowerShell 窗口进入 `frontend`。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -78,6 +78,6 @@ pnpm exec vite --host 127.0.0.1 --port 8444 --strictPort
 - Bob 的购买订单及 Alice 的出售订单均可查看科学计算器（¥39，已付款），由 Alice 点击交付。笔记本支架（¥32，已交付）可由 Bob 确认收货。
 - Alice 的交换包含桌游。Bob 打开收到的提议并接受。在提议详情中读取交换码后核销，再分别用 Alice 和 Bob 确认。
 - Admin 可打开管理页核对用户和举报。
-- 12 张图片通过后端的 `/static/uploads/presentation/` 提供。照片目录与 V7 一并从 GitHub 获取。现库中没有首图的旧示例仍使用项目原有占位机制。
+- 12 张图片通过后端的 `/static/uploads/presentation/` 提供。照片目录与 V9 一并从 GitHub 获取。现库中没有首图的旧示例仍使用项目原有占位机制。
 
 参阅[数据库审计与验收](AUDIT.md)。
