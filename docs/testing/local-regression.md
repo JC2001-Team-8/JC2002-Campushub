@@ -1,5 +1,7 @@
 # Local regression checks after the directory update
 
+See [PR #9 browser validation](pr9-validation.md) for the later live checks and cumulative results.
+
 Baseline 143336d. These results supplement the earlier browser record. They do not replace it.
 
 | Check | Result |
