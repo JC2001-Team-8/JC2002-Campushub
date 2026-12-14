@@ -321,8 +321,8 @@ class Iteration3AcceptanceTest {
     @Test
     @DisplayName("Expired swap code is rejected and remains expired after the HTTP transaction")
     void expiredCodePersistsAfterRejection() throws Exception {
-        String a = newUser("expireA");
-        String b = newUser("expireB");
+        String a = newUser("expirea");
+        String b = newUser("expireb");
         long offer = newItem(a, "Offer", "ACCEPTING", 1);
         long target = newItem(b, "Target", "ACCEPTING", 1);
         long bundle = createBundle(a, List.of(offer));
@@ -335,7 +335,7 @@ class Iteration3AcceptanceTest {
         JsonNode accepted = call(HttpMethod.POST, path + "/accept", null, b, "accept-" + UUID.randomUUID());
         assertEquals(200, statusOf(accepted));
         String code = accepted.path("data").path("swapCode").path("code").asText();
-        assertFalse(code.isBlank());
+        assertTrue(!code.isBlank());
         assertEquals(1, jdbc.update("UPDATE swap_codes SET expires_at=now()-interval '1 minute' WHERE swap_proposal_id=? AND status='ISSUED'", id));
         for (int attempt = 0; attempt < 2; attempt++) {
             JsonNode rejection = call(HttpMethod.POST, path + "/swap-code/verify", Map.of("code", code), a, null);
