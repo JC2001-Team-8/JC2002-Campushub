@@ -785,6 +785,11 @@ public class SwapServiceImpl implements SwapService {
         d.setCompletedAt(instant(p.get("completed_at")));
         d.setProposerConfirmedAt(instant(p.get("proposer_confirmed_at")));
         d.setTargetConfirmedAt(instant(p.get("target_confirmed_at")));
+        if ("COMPLETED".equals(status) && (proposer || target)) {
+            d.setMyReviewed(Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM reviews WHERE swap_proposal_id=? AND reviewer_id=?)",
+                    Boolean.class, proposalId, viewerId)));
+        }
         d.setMyConfirmed(proposer ? p.get("proposer_confirmed_at") != null : p.get("target_confirmed_at") != null);
         if (p.get("termination_reason") != null) {
             d.setTerminationReason(SwapTerminationReason.valueOf((String) p.get("termination_reason")));

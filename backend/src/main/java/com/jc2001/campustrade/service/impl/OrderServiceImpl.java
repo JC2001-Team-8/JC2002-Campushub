@@ -100,7 +100,7 @@ public class OrderServiceImpl implements OrderService {
         if (body.getTradeZoneId() == null) throw new DomainException(ErrorCode.VALIDATION_ERROR);
         ensureZoneSelected(uid, body.getTradeZoneId());
 
-        List<Map<String, Object>> rows = loadCartRows(uid, body.getCartItemIds());
+        List<Map<String, Object>> rows = loadCartRows(uid, body.getCartItemIds(), false);
         if (rows.size() != new HashSet<>(body.getCartItemIds()).size()) {
             throw new DomainException(ErrorCode.CART_ITEM_NOT_FOUND);
         }
@@ -120,6 +120,9 @@ public class OrderServiceImpl implements OrderService {
         java.util.SortedSet<Long> lockIds=new java.util.TreeSet<>();
         for(Map<String,Object> row:rows)lockIds.add(((Number)row.get("item_id")).longValue());
         for(Long itemId:lockIds)items.lockForGovernance(itemId);
+        // Validate the same rows under row locks before using the checkout snapshot.
+        List<Map<String, Object>> lockedRows = loadCartRows(uid, body.getCartItemIds(), true);
+        if (!rows.equals(lockedRows)) throw new DomainException(ErrorCode.CONFLICT);
         // C-02 / R-05：按卖家拆单
         Map<Long, List<Map<String, Object>>> bySeller = new LinkedHashMap<>();
         for (Map<String, Object> r : rows) {
@@ -169,7 +172,7 @@ public class OrderServiceImpl implements OrderService {
         return resp;
     }
 
-    private List<Map<String, Object>> loadCartRows(Long uid, List<Long> cartItemIds) {
+    private List<Map<String, Object>> loadCartRows(Long uid, List<Long> cartItemIds, boolean lock) {
         StringBuilder in = new StringBuilder();
         for (int i = 0; i < cartItemIds.size(); i++) { if (i > 0) in.append(','); in.append('?'); }
         Object[] args = new Object[cartItemIds.size() + 1];
@@ -180,7 +183,8 @@ public class OrderServiceImpl implements OrderService {
                 + "i.trade_zone_id, ic.name condition_name "
                 + "FROM cart_items ci JOIN items i ON i.id=ci.item_id AND i.deleted_at IS NULL "
                 + "JOIN item_conditions ic ON ic.id=i.condition_id "
-                + "WHERE ci.user_id=? AND ci.id IN (" + in + ")", args);
+                + "WHERE ci.user_id=? AND ci.id IN (" + in + ") ORDER BY ci.id"
+                + (lock ? " FOR UPDATE OF i, ci" : ""), args);
     }
 
     private String nextOrderNo() {

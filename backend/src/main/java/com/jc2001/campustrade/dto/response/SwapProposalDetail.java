@@ -154,6 +154,16 @@ public class SwapProposalDetail {
     @Schema(description = "当前用户是否已确认（幂等，重复确认返回成功态）")
     private Boolean myConfirmed;
 
+    private boolean myReviewed;
+
+    public boolean isMyReviewed() {
+        return myReviewed;
+    }
+
+    public void setMyReviewed(boolean myReviewed) {
+        this.myReviewed = myReviewed;
+    }
+
     @Schema(description = "version")
     private Integer version;
 

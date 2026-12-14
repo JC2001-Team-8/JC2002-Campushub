@@ -42,7 +42,7 @@ type Product = {
   createdAt?: number;
   ownerId?: string;
   sellerId?: number;
-  status?: "Active" | "Delisted" | "Removed";
+  status?: "Active" | "Delisted" | "Removed" | "Sold" | "Reserved" | "Swapping" | "Draft";
   apiStatus?: api.ItemStatus;
   tradeZoneId?: number;
   version?: number;
@@ -545,6 +545,7 @@ type ExchangeStatus = "Pending" | "Accepted" | "Completed" | "Rejected" | "Count
 type ExchangeItem = { productId: number; title: string; image: string; condition: string; value: number; location: string };
 type ExchangePackage = { id: string; ownerId: string; name: string; productIds: number[]; createdAt: number; updatedAt: number; version?: number; status?: string };
 type ExchangeProposal = {
+  myReviewed?: boolean;
   id: string;
   rootId: string;
   version: number;
@@ -1000,9 +1001,11 @@ const relativePosted = (iso?: string) => {
 };
 
 const apiItemStatusToUi = (status: api.ItemStatus): Product["status"] => {
-  if (status === "OFF_SHELF") return "Delisted";
-  if (status === "BANNED") return "Removed";
-  return "Active";
+  const labels: Record<api.ItemStatus, NonNullable<Product["status"]>> = {
+    IN_SALE: "Active", SOLD: "Sold", RESERVED: "Reserved", SWAPPING: "Swapping",
+    DRAFT: "Draft", OFF_SHELF: "Delisted", BANNED: "Removed",
+  };
+  return labels[status];
 };
 
 const apiItemToProduct = (item: api.ItemSummary, currentUser: User | null, zoneLabel: ZoneLabelResolver): Product => ({
@@ -1182,6 +1185,7 @@ const apiProposalToUi = (detail: api.SwapProposalDetail, currentUser: User, zone
   const expiresAt = detail.expiresAt ? Date.parse(detail.expiresAt) : 0;
   return {
     id: String(detail.id),
+    myReviewed: detail.myReviewed,
     rootId: String(detail.parentProposalId ?? detail.id),
     version: (detail.counterDepth ?? 0) + 1,
     senderId: proposerId,
@@ -1798,7 +1802,7 @@ function MyListingsPage({
   onCreate: () => void;
   onBack: () => void;
 }) {
-  const activeCount = listings.filter((item) => item.status !== "Delisted").length;
+  const activeCount = listings.filter((item) => (item.status ?? "Active") === "Active").length;
   return (
     <main className="mx-auto max-w-[1180px] px-4 pb-16 pt-8 sm:px-6 lg:px-10">
       <button onClick={onBack} className="mb-6 flex items-center gap-2 text-[12px] font-semibold text-[#68768b] transition hover:text-[#175cd3]"><span className="rotate-180"><Icon name="arrow" size={16} /></span> Back to Marketplace</button>
@@ -1827,8 +1831,8 @@ function MyListingsPage({
               </div>
               <p className="text-[20px] font-bold text-[#175cd3] lg:text-right">{formatCny(product.price)}</p>
               <div className="grid grid-cols-2 gap-2">
-                <button onClick={() => onEdit(product.id)} className="h-9 rounded-lg border border-[#cdd8e7] text-[10px] font-bold text-[#405775] transition hover:border-[#175cd3] hover:text-[#175cd3]">Edit</button>
-                <button onClick={() => onToggleStatus(product)} className={`h-9 rounded-lg text-[10px] font-bold transition ${product.status === "Delisted" ? "bg-[#eaf2ff] text-[#175cd3] hover:bg-[#dceaff]" : "border border-[#e4c5c9] text-[#a03b46] hover:bg-[#fff3f4]"}`}>{product.status === "Delisted" ? "Relist" : "Delist"}</button>
+                <button disabled={product.status === "Sold" || product.status === "Removed"} onClick={() => onEdit(product.id)} className="h-9 rounded-lg border border-[#cdd8e7] text-[10px] font-bold text-[#405775] transition hover:border-[#175cd3] hover:text-[#175cd3]">Edit</button>
+                <button disabled={!!product.status && !["Active", "Delisted"].includes(product.status)} onClick={() => onToggleStatus(product)} className={`h-9 rounded-lg text-[10px] font-bold transition ${product.status === "Delisted" ? "bg-[#eaf2ff] text-[#175cd3] hover:bg-[#dceaff]" : "border border-[#e4c5c9] text-[#a03b46] hover:bg-[#fff3f4]"}`}>{product.status === "Delisted" ? "Relist" : "Delist"}</button>
               </div>
             </article>
           ))}
@@ -4481,11 +4485,20 @@ export default function App() {
         }
         const result = await api.orders.submit({ cartItemIds, tradeZoneId }, orderKeys.current[signature]);
         delete orderKeys.current[signature];
-        await Promise.all([refreshOrders(), refreshCart()]);
         const first = result.orders[0];
-        if (first) {
+        if (result.split) {
+          setSelectedOrderId(null);
+          setView("orders");
+        } else if (first) {
           setSelectedOrderId(String(first.id));
           setView("order-details");
+        }
+        // Checkout already committed. A refresh failure must not invite a second submission.
+        try {
+          await refreshCart();
+        } catch {
+          showNotice("Order created. Cart refresh failed. Check My Orders before retrying.");
+          return;
         }
         showNotice(result.split ? `已按卖家拆成 ${result.orderCount} 笔订单，并立即占用库存。` : "Order created. Inventory is reserved for 30 minutes.");
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -4989,7 +5002,7 @@ export default function App() {
     return {
       id: otherId,
       name: otherName,
-      reviewed: apiReady ? Boolean(submittedExchangeReviews[`${user.id}:${proposal.id}`]) : reviews.some((review) => review.transactionType === "exchange" && review.transactionId === proposal.id && review.reviewerId === user.username && review.recipientId === otherId),
+      reviewed: apiReady ? Boolean(proposal.myReviewed || submittedExchangeReviews[`${user.id}:${proposal.id}`]) : reviews.some((review) => review.transactionType === "exchange" && review.transactionId === proposal.id && review.reviewerId === user.username && review.recipientId === otherId),
     };
   };
 
@@ -5229,7 +5242,7 @@ export default function App() {
   const pendingReportCount = reports.filter((report) => report.status === "Pending").length;
   const pendingAppealCount = appeals.filter((appeal) => appeal.status === "Pending Review").length;
   const activeBanCount = bans.filter((ban) => ban.status === "Active" && ban.expiresAt > now).length;
-  const activeListingCount = marketProducts.filter((product) => product.status !== "Delisted" && product.status !== "Removed").length;
+  const activeListingCount = marketProducts.filter((product) => (product.status ?? "Active") === "Active").length;
 
   const runSimulated = (action: () => void | Promise<void>) => {
     if (exchangeBusy) return;
@@ -6034,7 +6047,7 @@ export default function App() {
           seller={viewedSeller.seller}
           sellerId={viewedSeller.ownerId ?? slugId(viewedSeller.seller.name)}
           reviews={reviews}
-          listings={marketProducts.filter((product) => product.seller.name === viewedSeller.seller.name && product.status !== "Delisted" && product.status !== "Removed" && product.quantity > 0)}
+          listings={marketProducts.filter((product) => product.seller.name === viewedSeller.seller.name && (product.status ?? "Active") === "Active" && product.quantity > 0)}
           isOwn={Boolean(user && viewedSeller.ownerId === user.username)}
           onOpen={openProduct}
           onBack={() => { setView("marketplace"); window.scrollTo({ top: 0 }); }}
@@ -6078,7 +6091,7 @@ export default function App() {
               <p className="mt-3 text-[15px] text-[#d3e2f8]">Buy what you need or exchange what you have with students nearby.</p>
             </div>
             <div className="flex items-center gap-8 rounded-2xl border border-white/10 bg-white/[0.08] px-6 py-4 backdrop-blur-sm">
-              <div><div className="text-2xl font-bold">{marketProducts.filter((product) => product.status !== "Delisted" && product.status !== "Removed").length}</div><div className="mt-0.5 text-xs text-[#bed4f4]">items listed</div></div>
+              <div><div className="text-2xl font-bold">{marketProducts.filter((product) => (product.status ?? "Active") === "Active").length}</div><div className="mt-0.5 text-xs text-[#bed4f4]">items listed</div></div>
               <div className="h-9 w-px bg-white/15" />
               <div><div className="text-2xl font-bold">{orders.filter((order) => order.status === "Completed").length + proposals.filter((proposal) => proposal.status === "Completed").length}</div><div className="mt-0.5 text-xs text-[#bed4f4]">transactions completed</div></div>
             </div>

@@ -378,6 +378,7 @@ export type SwapProposalDetail = {
   proposerConfirmedAt?: InstantString | null;
   targetConfirmedAt?: InstantString | null;
   myConfirmed?: boolean;
+  myReviewed?: boolean;
   version: number;
   createdAt: InstantString;
   updatedAt?: InstantString;
