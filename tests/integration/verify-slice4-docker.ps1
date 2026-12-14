@@ -1,4 +1,4 @@
-param([int]$ExpectedTests=54)
+param([int]$ExpectedTests=55)
 $ErrorActionPreference='Stop'
 $projectRoot=Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'backend'
 $reportDir=Join-Path $projectRoot '.slice4-verification'
@@ -27,7 +27,7 @@ try {
         if(-not $absolute.StartsWith($expected,[StringComparison]::OrdinalIgnoreCase)){throw '测试报告目录不在项目target内。'}
         Remove-Item -LiteralPath $absolute -Recurse -Force
     }
-    Write-Host '开始完整构建和54项测试。首次下载镜像及依赖可能需要一些时间。'
+    Write-Host "开始完整构建和 $ExpectedTests 项测试。首次下载镜像及依赖可能需要一些时间。"
     $composeStarted=$true
     $nativePreference=$ErrorActionPreference
     $ErrorActionPreference='Continue'
