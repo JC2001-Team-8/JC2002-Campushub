@@ -563,7 +563,14 @@ public class SwapServiceImpl implements SwapService {
         return codeRow(proposalId, uid);
     }
 
-    @Override @Transactional public SwapCode verifySwapCode(Long proposalId, String idempotencyKey, VerifySwapCodeRequest body) {
+    // Commit the expiry transition while preserving the existing 422 response.
+    private static final class ExpiredSwapCode extends DomainException {
+        private static final long serialVersionUID = 1L;
+        ExpiredSwapCode() { super(ErrorCode.SWAP_CODE_INVALID, "交换码已过期"); }
+    }
+
+    @Override @Transactional(noRollbackFor = ExpiredSwapCode.class)
+    public SwapCode verifySwapCode(Long proposalId, String idempotencyKey, VerifySwapCodeRequest body) {
         Long uid = currentUserId();
         ensureNotRestricted(uid);
         if (body == null || body.getCode() == null) throw new DomainException(ErrorCode.VALIDATION_ERROR);
@@ -580,7 +587,7 @@ public class SwapServiceImpl implements SwapService {
             // 过期码：标记 EXPIRED（ck_swap_codes_verified_trace 要求 verified_at/verified_by 为空）
             jdbc.update("UPDATE swap_codes SET status='EXPIRED', version=version+1 WHERE swap_proposal_id=? AND status='ISSUED' AND expires_at <= now()",
                     proposalId);
-            throw new DomainException(ErrorCode.SWAP_CODE_INVALID, "交换码已过期");
+            throw new ExpiredSwapCode();
         }
         if (!String.valueOf(c.get("code")).equals(body.getCode().trim())) throw new DomainException(ErrorCode.SWAP_CODE_INVALID);
 

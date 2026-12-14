@@ -1830,10 +1830,10 @@ function MyListingsPage({
                 <button onClick={() => onView(product.id)} className="mt-3 text-[10px] font-bold text-[#175cd3] hover:underline">View Details</button>
               </div>
               <p className="text-[20px] font-bold text-[#175cd3] lg:text-right">{formatCny(product.price)}</p>
-              <div className="grid grid-cols-2 gap-2">
-                <button disabled={product.status === "Sold" || product.status === "Removed"} onClick={() => onEdit(product.id)} className="h-9 rounded-lg border border-[#cdd8e7] text-[10px] font-bold text-[#405775] transition hover:border-[#175cd3] hover:text-[#175cd3]">Edit</button>
+              {product.status !== "Sold" && <div className="grid grid-cols-2 gap-2">
+                <button disabled={product.status === "Removed"} onClick={() => onEdit(product.id)} className="h-9 rounded-lg border border-[#cdd8e7] text-[10px] font-bold text-[#405775] transition hover:border-[#175cd3] hover:text-[#175cd3]">Edit</button>
                 <button disabled={!!product.status && !["Active", "Delisted"].includes(product.status)} onClick={() => onToggleStatus(product)} className={`h-9 rounded-lg text-[10px] font-bold transition ${product.status === "Delisted" ? "bg-[#eaf2ff] text-[#175cd3] hover:bg-[#dceaff]" : "border border-[#e4c5c9] text-[#a03b46] hover:bg-[#fff3f4]"}`}>{product.status === "Delisted" ? "Relist" : "Delist"}</button>
-              </div>
+              </div>}
             </article>
           ))}
         </div>
@@ -3434,7 +3434,7 @@ function ExchangeDetailsPage({ proposal, thread, user, now, busy, backendMode, o
         {proposal.status === "Pending" && <p className="mt-4 rounded-lg bg-[#fff8ec] px-3.5 py-2.5 text-[11px] font-semibold text-[#8a5a14]">Expires {formatDate(proposal.expiresAt)} · {formatRemaining(proposal.expiresAt - now)}</p>}
         {proposal.failureReason && <p role="alert" className="mt-4 rounded-lg border border-[#f2c7cb] bg-[#fff5f5] px-3.5 py-2.5 text-[11px] leading-5 text-[#b42332]">{proposal.failureReason}</p>}
         {proposal.status === "Rejected" && <p className="mt-4 rounded-lg bg-[#fdf1f2] px-3.5 py-2.5 text-[11px] text-[#a83c47]">{proposal.recipientName} rejected this proposal.</p>}
-        {proposal.status === "Expired" && <p className="mt-4 rounded-lg bg-[#f1f3f6] px-3.5 py-2.5 text-[11px] text-[#5d6c80]">This proposal expired after 72 hours. Items were never reserved.</p>}
+        {proposal.status === "Expired" && <p className="mt-4 rounded-lg bg-[#f1f3f6] px-3.5 py-2.5 text-[11px] text-[#5d6c80]">This proposal has expired. The reserved items have been released.</p>}
         {proposal.status === "Countered" && <p className="mt-4 rounded-lg bg-[#f4f0fd] px-3.5 py-2.5 text-[11px] text-[#5f40a8]">This version is no longer valid because a counteroffer replaced it.{proposal.supersededBy && <> <button onClick={() => onOpen(proposal.supersededBy!)} className="font-bold underline">View the current version</button></>}</p>}
       </div>
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_330px]">
@@ -4111,7 +4111,7 @@ export default function App() {
   }, [apiReady, selectedOrder?.tradeZoneId]);
 
   const ownedProducts = user ? marketProducts.filter((product) => product.ownerId === user.username) : [];
-  const blockReason = (product: Product) => product.status === "Removed" ? "Removed by moderation" : product.status === "Delisted" ? "Delisted" : (!apiReady && product.quantity < 1) ? "Reserved or unavailable" : "";
+  const blockReason = (product: Product) => product.status === "Sold" ? "Sold" : product.status === "Removed" ? "Removed by moderation" : product.status === "Delisted" ? "Delisted" : (!apiReady && product.quantity < 1) ? "Reserved or unavailable" : "";
   const myPackages = user ? packages.filter((pkg) => pkg.ownerId === user.username) : [];
   const myNotifications = user ? notifications.filter((note) => note.userId === user.username) : [];
   const [notificationRevision, refreshNotifications] = useState(0);
@@ -4169,7 +4169,7 @@ export default function App() {
   }, [market.data, user?.id]);
 
   const visibleProducts = useMemo(() => {
-    if (apiReady) return (market.data?.items ?? []).map((item) => apiItemToProduct(item, user, zoneLabel));
+    if (apiReady) return (market.data?.items ?? []).filter((item) => item.status === "IN_SALE").map((item) => apiItemToProduct(item, user, zoneLabel));
     let result = marketProducts.filter((product) => {
       if (product.status === "Delisted" || product.status === "Removed") return false;
       const matchesCategory = activeCategory === "All items" || product.category === activeCategory;
